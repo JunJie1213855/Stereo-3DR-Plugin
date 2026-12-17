@@ -223,7 +223,8 @@ class StereoReconstructionNode final : public rclcpp::Node {
           if (best != feature_cache_.end() &&
               std::abs(best->first - stamp) <= feature_tolerance_)
             frame = best->second;
-          return stopping_ || job.generation != generation_ || static_cast<bool>(frame);
+          return stopping_ || job.generation != generation_ ||
+                 static_cast<bool>(frame);
         });
     return frame;
   }

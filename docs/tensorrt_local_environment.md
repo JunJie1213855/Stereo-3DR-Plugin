@@ -1,83 +1,21 @@
-# Local WSL TensorRT environment
+# TensorRT 环境
 
-The local SDK is `/home/ros/lib/TensorRT-11.3.0.99`; CUDA Toolkit is installed at
-`/usr/local/cuda-12.1`. The project supports the named-tensor runtime API in
-TensorRT 10.x and 11.x. It discovers headers/libraries from explicit CMake roots
-and preserves the runtime library paths in installed reconstruction binaries.
+当前 WSL 环境：CUDA Toolkit 12.1、TensorRT 11.3.0.99。
+SDK 为 /home/ros/lib/TensorRT-11.3.0.99，CUDA 为 /usr/local/cuda-12.1。
+先 source /home/ros/rosws/airslam_recon_ws/scripts/setup_env.sh。
+构建设置 STEREO_RECON_ENABLE_TENSORRT=ON、TensorRT_ROOT 和 CUDA_ROOT；
+OFF 时保留 SGBM，神经网络后端会明确报错。
 
-```bash
-source /opt/ros/humble/setup.bash
-source /home/ros/rosws/msckf_stereo_ws/src/stereo_recon/scripts/setup_wsl_env.sh
-cd /home/ros/rosws/msckf_stereo_ws
-MAKEFLAGS=-j2 colcon build --packages-select stereo_recon --cmake-args \
-  -DCMAKE_BUILD_TYPE=Release -DSTEREO_RECON_ENABLE_TENSORRT=ON -DBUILD_TESTING=ON \
-  -DTensorRT_ROOT="$TensorRT_ROOT" -DCUDA_ROOT="$CUDA_ROOT"
-source install/setup.bash
-```
+IGEV 和 S2M2 在 StereoMatch.cc 复用命名张量 TensorRT runtime，
+支持 TensorRT 10/11、enqueueV3、静态尺寸或解析动态尺寸。
+每个实例拥有独立 context、stream、缓冲区，输入补边后裁回原始分辨率。
+输入 UINT8/FP16/FP32、张量名称和质量输出需与 engine 契约一致。
+模型不随包安装；不要把旧 GPU/旧 TensorRT 的序列化 engine 默认当作兼容。
 
-The environment script adds the SDK/CUDA binaries and shared libraries to
-`PATH` and `LD_LIBRARY_PATH` without duplicating existing entries. The local
-`/home/ros/.bashrc` sources `setup_wsl_env.sh` for new interactive shells. Override
-`TensorRT_ROOT` and `CUDA_ROOT` before sourcing to use another installation.
+当前本机 Python 环境 /home/ros/.venvs/msckf-trt11 可生成合成测试 engine：
 
-A Python environment is available at `/home/ros/.venvs/msckf-trt11`, with the
-SDK's Python 3.10 wheel installed locally. It exposes system packages; use `-s`
-to avoid incompatible user-installed NumPy 2.x with ROS/OpenCV.
+    /home/ros/.venvs/msckf-trt11/bin/python -s test/build_tensorrt_smoke_engines.py /tmp/stereo_test_engines
+    STEREO_RECON_TRT_SMOKE_DIR=/tmp/stereo_test_engines ctest --test-dir ../../build/stereo_recon --output-on-failure
 
-## Reproduce the GPU interface check
-
-```bash
-source src/stereo_recon/scripts/setup_wsl_env.sh
-/home/ros/.venvs/msckf-trt11/bin/python -s \
-  src/stereo_recon/test/build_tensorrt_smoke_engines.py \
-  /tmp/msckf_validation/trt
-STEREO_RECON_TRT_SMOKE_DIR=/tmp/msckf_validation/trt \
-  colcon test --packages-select stereo_recon --return-code-on-test-failure
-colcon test-result --verbose
-```
-
-The generated engines have deterministic arithmetic, with IGEV-style FP32
-inputs and S2M2-style UINT8 inputs/quality outputs. C++ checks execute the real
-project matchers: GPU transfers, `enqueueV3`, repeated inference, preprocessing,
-padding/cropping and confidence filtering. Without `STEREO_RECON_TRT_SMOKE_DIR`, the
-two GPU cases are skipped, allowing CPU-only test runs.
-
-These are interface tests without trained weights. Real IGEV/S2M2 accuracy and
-model-operator compatibility require their ONNX/engine files. Old serialized
-engines may need rebuilding for this TensorRT version and GPU.
-
-The installed CUDA Toolkit version and `nvidia-smi`'s CUDA driver capability
-are different quantities. Record the actual numeric GPU checks when evaluating
-this local SDK/toolkit combination; passing these checks does not establish
-compatibility of every external model or CUDA operator.
-
-## Local ROS transport
-
-The local Fast DDS talker/listener check discovered endpoints without delivering
-messages. Cyclone DDS delivered the small demo messages; large stereo images on
-loopback required smaller UDP packets. `setup_wsl_env.sh` selects
-`rmw_cyclonedds_cpp` and `config/cyclonedds_local.xml`: loopback-only unicast
-peers, 1200-byte maximum UDP payload, 1024-byte DDS fragments and a 4–8 MiB receive
-buffer. No system network settings or drivers were changed. ROS_LOCALHOST_ONLY
-is set to zero because the XML explicitly restricts the interface to loopback.
-This profile is for processes inside the same WSL instance; use another DDS
-profile when connecting to cameras or ROS nodes on other machines.
-
-Source this environment in every terminal running the bag, VIO, reconstruction
-or RViz. Keep `ROS_DOMAIN_ID` consistent. Transport settings follow
-[Cyclone DDS configuration](https://cyclonedds.io/docs/cyclonedds/latest/config/config_file_reference.html).
-
-## Local verification results
-
-- GPU: NVIDIA GeForce RTX 4060 Ti, 16 GiB; driver reported by nvidia-smi: 581.80.
-- TensorRT Python import and GPU builder creation: 11.3.0.99 passed.
-- Synthetic FP32 and UINT8 engine builds and trtexec inference: passed.
-- Real project IGEV/S2M2 C++ matchers: both numerical GPU tests passed.
-- Package tests: colcon reported 42 tests, zero failures/errors/skips.
-- Frontend ROS smoke: all four detector/distribution combinations passed with
-  the explicit local DDS configuration.
-
-Logs and generated test engines are under `/tmp/msckf_validation`. These results
-cover CUDA 12.1 runtime API calls used here with the installed SDK and GPU driver;
-they do not claim vendor support for every SDK/toolkit combination. No trained
-IGEV/S2M2 model was available during this check.
+这些测试检查实际 GPU 数据传输、推理、裁剪与质量掩码，不评估训练模型深度精度。
+真实模型需另行提供，路径在 stereo.s2m2.engine_path / stereo.igev.engine_path 中设置。

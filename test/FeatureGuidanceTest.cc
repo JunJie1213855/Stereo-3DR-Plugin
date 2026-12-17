@@ -142,11 +142,11 @@ TEST(FeatureGeometry, PinholeAndFisheyeUseMetricOpticalDepth) {
     EXPECT_NEAR(point.x(), 0, 1e-8);
     EXPECT_NEAR(point.y(), 0, 1e-8);
     EXPECT_NEAR(point.z(), 2, 1e-8);
-    const double u = std::string(model) == "equidistant" ?
-        160 + 200*std::atan(0.5) : 260;
-    const auto off_axis = rectifier.UnprojectLeftPixel(u,120,2);
-    EXPECT_NEAR(off_axis.x(),1,1e-6);
-    EXPECT_NEAR(off_axis.z(),2,1e-6);
+    const double u =
+        std::string(model) == "equidistant" ? 160 + 200 * std::atan(0.5) : 260;
+    const auto off_axis = rectifier.UnprojectLeftPixel(u, 120, 2);
+    EXPECT_NEAR(off_axis.x(), 1, 1e-6);
+    EXPECT_NEAR(off_axis.z(), 2, 1e-6);
     EXPECT_NEAR(rectifier.body_from_left_rect().translation().norm(), 0, 1e-8);
   }
 }

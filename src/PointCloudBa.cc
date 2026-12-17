@@ -1,4 +1,4 @@
-#include "stereo_recon/stereo/point_cloud_ba.h"
+#include "PointCloudBa.h"
 
 #include <algorithm>
 #include <array>

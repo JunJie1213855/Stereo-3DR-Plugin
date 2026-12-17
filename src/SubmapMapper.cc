@@ -1,4 +1,4 @@
-#include "stereo_recon/stereo/submap_mapper.h"
+#include "SubmapMapper.h"
 
 #include <algorithm>
 #include <chrono>

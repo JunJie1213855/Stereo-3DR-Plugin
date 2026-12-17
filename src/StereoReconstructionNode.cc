@@ -19,6 +19,11 @@
 #include <vector>
 
 #include "Eigen/Geometry"
+#include "RawCloudWriter.h"
+#include "Reconstruction.h"
+#include "StereoMatch.h"
+#include "SubmapMapper.h"
+#include "TsdfMap.h"
 #include "cv_bridge/cv_bridge.h"
 #include "geometry_msgs/msg/pose_stamped.hpp"
 #include "geometry_msgs/msg/transform_stamped.hpp"
@@ -32,14 +37,10 @@
 #include "sensor_msgs/msg/camera_info.hpp"
 #include "sensor_msgs/msg/point_field.hpp"
 #include "sensor_msgs/point_cloud2_iterator.hpp"
-#include "std_msgs/msg/header.hpp"
 #include "std_msgs/msg/bool.hpp"
+#include "std_msgs/msg/header.hpp"
 #include "std_msgs/msg/string.hpp"
 #include "std_srvs/srv/trigger.hpp"
-#include "stereo_recon/stereo/reconstruction.h"
-#include "stereo_recon/stereo/stereo_matcher.h"
-#include "stereo_recon/stereo/submap_mapper.h"
-#include "stereo_recon/stereo/tsdf_map.h"
 #include "tf2_ros/static_transform_broadcaster.h"
 #include "tf2_ros/transform_broadcaster.h"
 
@@ -49,9 +50,9 @@ using Odometry = nav_msgs::msg::Odometry;
 using Trigger = std_srvs::srv::Trigger;
 using SyncPolicy = message_filters::sync_policies::ExactTime<Image, Image>;
 
-class ReconstructionNode final : public rclcpp::Node {
+class StereoReconstructionNode final : public rclcpp::Node {
  public:
-  ReconstructionNode() : Node("stereo_reconstruction") {
+  StereoReconstructionNode() : Node("stereo_reconstruction") {
     // 初始化顺序：先确定标定和几何约定，再创建后端与 ROS 接口，最后启动线程。
     LoadParameters();
     CreateRectifier();
@@ -60,9 +61,9 @@ class ReconstructionNode final : public rclcpp::Node {
     try {
       if (ba_enabled_) {
         mapping_worker_ =
-            std::thread(&ReconstructionNode::RunMappingWorker, this);
+            std::thread(&StereoReconstructionNode::RunMappingWorker, this);
       }
-      worker_ = std::thread(&ReconstructionNode::RunWorker, this);
+      worker_ = std::thread(&StereoReconstructionNode::RunWorker, this);
     } catch (...) {
       Stop();
       throw;
@@ -73,6 +74,13 @@ class ReconstructionNode final : public rclcpp::Node {
                 matcher_->name().c_str(), rectifier_->size().width,
                 rectifier_->size().height, fixed_frame_.c_str(),
                 body_frame_.c_str(), fusion_method_.c_str());
+    if (raw_cloud_) {
+      RCLCPP_INFO(get_logger(),
+                  "World cloud export: all processed frames, voxel=%.3f m "
+                  "(0=all), frame=%s, file=%s",
+                  raw_cloud_->voxel_size(), fixed_frame_.c_str(),
+                  raw_cloud_->path().c_str());
+    }
     if (ba_enabled_) {
       RCLCPP_INFO(
           get_logger(), "Point-cloud BA: Ceres, map frame=%s, archive=%s",
@@ -82,7 +90,7 @@ class ReconstructionNode final : public rclcpp::Node {
     }
   }
 
-  ~ReconstructionNode() override { Stop(); }
+  ~StereoReconstructionNode() override { Stop(); }
   void Stop() {
     {
       std::lock_guard<std::mutex> lock(state_mutex_);
@@ -97,10 +105,21 @@ class ReconstructionNode final : public rclcpp::Node {
                   " missing_pose=%" PRIu64,
                   processed_.load(), fused_.load(), dropped_.load(),
                   missing_pose_.load());
-      RCLCPP_INFO(get_logger(), "Stereo pairs skipped during initialization=%" PRIu64,
+      RCLCPP_INFO(get_logger(),
+                  "Stereo pairs skipped during initialization=%" PRIu64,
                   initialization_skipped_.load());
     }
     if (mapping_worker_.joinable()) mapping_worker_.join();
+    {
+      std::lock_guard<std::mutex> lock(raw_cloud_mutex_);
+      if (raw_cloud_ && raw_cloud_->frames() > 0) {
+        RCLCPP_INFO(get_logger(),
+                    "Raw world cloud: %" PRIu64 " points, %" PRIu64
+                    " frames, %s",
+                    raw_cloud_->points(), raw_cloud_->frames(),
+                    raw_cloud_->path().c_str());
+      }
+    }
   }
 
  private:
@@ -215,6 +234,17 @@ class ReconstructionNode final : public rclcpp::Node {
     min_depth_ = declare_parameter<double>("min_depth", 0.3);
     max_depth_ = declare_parameter<double>("max_depth", 10.0);
     pixel_stride_ = DeclarePositiveInt("pixel_stride", 2);
+    const double raw_voxel_size =
+        declare_parameter<double>("raw_cloud_voxel_size", 0.05);
+    if (declare_parameter<bool>("raw_cloud_export", false)) {
+      raw_cloud_ = std::make_unique<RawCloudWriter>(
+          declare_parameter<std::string>("raw_cloud_path",
+                                         "/tmp/stereo_raw_world.ply"),
+          raw_voxel_size);
+    } else {
+      declare_parameter<std::string>("raw_cloud_path",
+                                     "/tmp/stereo_raw_world.ply");
+    }
     queue_capacity_ = DeclarePositiveInt("max_pending_frames", 4);
     pose_buffer_ = std::make_unique<PoseBuffer>(
         DeclarePositiveInt("pose_cache_size", 400));
@@ -330,7 +360,7 @@ class ReconstructionNode final : public rclcpp::Node {
         declare_parameter<double>("s2m2.min_confidence", s2m2.min_confidence);
     s2m2.min_visibility =
         declare_parameter<double>("s2m2.min_visibility", s2m2.min_visibility);
-    matcher_ = CreateStereoMatcher(
+    matcher_ = CreateStereoMatch(
         declare_parameter<std::string>("backend", "sgbm"), p, igev, s2m2);
     matcher_->ValidateInputSize(rectifier_->size());
     // Bound OpenCV's CPU pool so dense stereo leaves CPU time for VIO.
@@ -348,7 +378,8 @@ class ReconstructionNode final : public rclcpp::Node {
             const bool changed = input_ready_ != message->data;
             input_ready_ = message->data;
             if (changed) {
-              RCLCPP_INFO(get_logger(), "Odometry initialization %s; stereo input %s",
+              RCLCPP_INFO(get_logger(),
+                          "Odometry initialization %s; stereo input %s",
                           input_ready_ ? "ready" : "pending",
                           input_ready_ ? "enabled" : "paused");
             }
@@ -387,13 +418,13 @@ class ReconstructionNode final : public rclcpp::Node {
     synchronizer_ = std::make_unique<message_filters::Synchronizer<SyncPolicy>>(
         SyncPolicy(DeclarePositiveInt("stereo_sync_queue_size", 20)), left_sub_,
         right_sub_);
-    synchronizer_->registerCallback(std::bind(&ReconstructionNode::OnStereo,
-                                              this, std::placeholders::_1,
-                                              std::placeholders::_2));
-    odom_sub_ =
-        create_subscription<Odometry>("odom", rclcpp::QoS(200).best_effort(),
-                                      std::bind(&ReconstructionNode::OnOdometry,
-                                                this, std::placeholders::_1));
+    synchronizer_->registerCallback(
+        std::bind(&StereoReconstructionNode::OnStereo, this,
+                  std::placeholders::_1, std::placeholders::_2));
+    odom_sub_ = create_subscription<Odometry>(
+        "odom", rclcpp::QoS(200).best_effort(),
+        std::bind(&StereoReconstructionNode::OnOdometry, this,
+                  std::placeholders::_1));
     service_group_ =
         create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     clear_service_ = create_service<Trigger>(
@@ -433,6 +464,33 @@ class ReconstructionNode final : public rclcpp::Node {
           }
         },
         rmw_qos_profile_services_default, service_group_);
+    raw_cloud_service_ = create_service<Trigger>(
+        "stereo/save_raw_cloud",
+        [this](const std::shared_ptr<Trigger::Request>,
+               std::shared_ptr<Trigger::Response> response) {
+          std::lock_guard<std::mutex> lock(raw_cloud_mutex_);
+          if (!raw_cloud_ || raw_cloud_->points() == 0) {
+            response->success = false;
+            response->message =
+                "Raw export disabled or empty; enable raw_cloud_export at "
+                "startup";
+            return;
+          }
+          try {
+            raw_cloud_->Flush();
+            response->success = true;
+            response->message =
+                "Saved " + std::to_string(raw_cloud_->points()) +
+                " unfused world points from " +
+                std::to_string(raw_cloud_->frames()) + " processed frames to " +
+                raw_cloud_->path() + " (frame=" + fixed_frame_ +
+                ", voxel_m=" + std::to_string(raw_cloud_->voxel_size()) + ")";
+          } catch (const std::exception& error) {
+            response->success = false;
+            response->message = error.what();
+          }
+        },
+        rmw_qos_profile_services_default, service_group_);
     save_trajectory_service_ = create_service<Trigger>(
         "stereo/save_trajectory",
         [this](const std::shared_ptr<Trigger::Request>,
@@ -461,7 +519,7 @@ class ReconstructionNode final : public rclcpp::Node {
     map_stamp_ = now();
     map_timer_ = create_wall_timer(
         std::chrono::duration<double>(map_publish_period_sec_),
-        std::bind(&ReconstructionNode::PublishMap, this));
+        std::bind(&StereoReconstructionNode::PublishMap, this));
   }
 
   CameraCalibration ReadCamera(const std::string& prefix) {
@@ -510,6 +568,10 @@ class ReconstructionNode final : public rclcpp::Node {
   // generation 让正在 GPU 上计算的旧任务失效，清空后不会把旧结果写回地图。
   void ResetLocked() {
     ++generation_;
+    {
+      std::lock_guard<std::mutex> lock(raw_cloud_mutex_);
+      if (raw_cloud_) raw_cloud_->Clear();
+    }
     jobs_.clear();
     mapping_jobs_.clear();
     pose_buffer_->Clear();
@@ -807,13 +869,16 @@ class ReconstructionNode final : public rclcpp::Node {
     // refers to image acquisition, never to GPU completion or wall-clock time.
     const auto pose = WaitForPose(job);
     if (stopping_ || job.generation != generation_ || !rclcpp::ok()) return;
+    bool mapping_candidate = true;
     if (ba_enabled_) {
       if (!pose) {
         ++missing_pose_;
         return;
       }
       std::lock_guard<std::mutex> lock(map_mutex_);
-      if (!keyframes_->ShouldInsert(*pose)) return;
+      mapping_candidate = keyframes_->ShouldInsert(*pose);
+      // 原始导出需要所有已处理帧的深度，不能被 BA 关键帧筛选提前跳过。
+      if (!mapping_candidate && !raw_cloud_) return;
     }
     // 阶段 1：解码与校正。校正保持标定分辨率，并改变相机坐标轴方向。
     cv::Mat left, right;
@@ -828,6 +893,23 @@ class ReconstructionNode final : public rclcpp::Node {
                          min_depth_, max_depth_, pixel_stride_);
     if (!rclcpp::ok() || job.generation != generation_) {
       return;
+    }
+    // 独立于融合地图：逐有效像素反投影，用同一采集时间的 VIO 位姿进入世界系。
+    // 即使 pixel_stride>1，反投影仍使用
+    // stride=1；之后由导出器做可选的全局体素滤波。
+    if (raw_cloud_ && pose) {
+      const auto full_points =
+          pixel_stride_ == 1
+              ? geometry.points
+              : ProjectDisparity(
+                    disparity, left, rectifier_->reprojection_matrix(),
+                    rectifier_->left_mask(), rectifier_->right_mask(),
+                    min_depth_, max_depth_, 1)
+                    .points;
+      std::lock_guard<std::mutex> lock(raw_cloud_mutex_);
+      if (job.generation != generation_ || stopping_) return;
+      raw_cloud_->Append(full_points,
+                         *pose * rectifier_->body_from_left_rect());
     }
     auto left_header = job.left->header;
     left_header.frame_id = left_frame_;
@@ -857,6 +939,7 @@ class ReconstructionNode final : public rclcpp::Node {
       const Eigen::Isometry3d t_world_camera =
           *pose * rectifier_->body_from_left_rect();
       if (ba_enabled_) {
+        if (!mapping_candidate) return;
         const auto& projection = rectifier_->left_projection();
         const auto& right_projection = rectifier_->right_projection();
         MappingKeyframe frame;
@@ -975,13 +1058,14 @@ class ReconstructionNode final : public rclcpp::Node {
   int pixel_stride_;
   size_t queue_capacity_;
   int64_t pose_tolerance_ns_;
-  std::unique_ptr<StereoMatcher> matcher_;
+  std::unique_ptr<StereoMatch> matcher_;
   std::unique_ptr<StereoRectifier> rectifier_;
   std::unique_ptr<VoxelMap> map_;
   std::unique_ptr<TsdfMap> tsdf_map_;
   std::unique_ptr<KeyframeSelector> keyframes_;
   std::unique_ptr<PoseBuffer> pose_buffer_;
-  std::mutex state_mutex_, map_mutex_;
+  std::mutex state_mutex_, map_mutex_, raw_cloud_mutex_;
+  std::unique_ptr<RawCloudWriter> raw_cloud_;
   std::condition_variable condition_;
   std::deque<Job> jobs_;
   std::deque<MappingJob> mapping_jobs_;
@@ -1010,7 +1094,7 @@ class ReconstructionNode final : public rclcpp::Node {
   std::unique_ptr<tf2_ros::StaticTransformBroadcaster> static_tf_;
   rclcpp::CallbackGroup::SharedPtr service_group_;
   rclcpp::Service<Trigger>::SharedPtr clear_service_, save_service_,
-      save_trajectory_service_;
+      save_trajectory_service_, raw_cloud_service_;
   rclcpp::TimerBase::SharedPtr map_timer_;
 };
 }  // namespace stereo_recon
@@ -1019,7 +1103,7 @@ int main(int argc, char** argv) {
   rclcpp::init(argc, argv);
   int status = 0;
   try {
-    auto node = std::make_shared<stereo_recon::ReconstructionNode>();
+    auto node = std::make_shared<stereo_recon::StereoReconstructionNode>();
     rclcpp::executors::MultiThreadedExecutor executor(rclcpp::ExecutorOptions(),
                                                       2);
     executor.add_node(node);

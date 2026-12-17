@@ -1,9 +1,10 @@
+#include <gtest/gtest.h>
+
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 
-#include <gtest/gtest.h>
-#include "stereo_recon/stereo/tsdf_map.h"
+#include "TsdfMap.h"
 
 namespace stereo_recon {
 namespace {
@@ -56,7 +57,8 @@ TEST(TsdfMap, MultipleDepthMeasurementsAverageTheSurface) {
 TEST(TsdfMap, RigidPoseAndNegativeWorldVoxelCoordinatesAreCorrect) {
   TsdfMap map(TsdfParameters{});
   Eigen::Isometry3d pose = kIdentity;
-  pose.linear() = Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitY()).toRotationMatrix();
+  pose.linear() =
+      Eigen::AngleAxisd(0.3, Eigen::Vector3d::UnitY()).toRotationMatrix();
   pose.translation() = Eigen::Vector3d(-1.5, -0.2, 0.3);
   map.Integrate(Depth(), Color(), kIntrinsics, pose);
   const auto points = map.points();
@@ -89,7 +91,8 @@ TEST(TsdfMap, WeightSaturationKeepsUpdatingWithoutFreezingTheVolume) {
   const auto after = *map.Sample(kFront);
   EXPECT_FLOAT_EQ(after.weight, 2.0f);
   EXPECT_GT(after.distance, before.distance);
-  EXPECT_NEAR(after.distance, (before.distance * 2.0 + (2.03 - 1.975) / 0.15) / 3.0, 1e-5);
+  EXPECT_NEAR(after.distance,
+              (before.distance * 2.0 + (2.03 - 1.975) / 0.15) / 3.0, 1e-5);
 }
 
 TEST(TsdfMap, InvalidDepthDoesNotAllocateOrReweight) {
@@ -152,19 +155,23 @@ TEST(TsdfMap, RejectsInvalidSettingsAndInputsBeforeChangingTheMap) {
   p.min_weight = p.max_weight + 1;
   EXPECT_THROW(TsdfMap{p}, std::invalid_argument);
   TsdfMap map(TsdfParameters{});
-  EXPECT_THROW(map.Integrate(cv::Mat(), Color(), kIntrinsics, kIdentity), std::invalid_argument);
+  EXPECT_THROW(map.Integrate(cv::Mat(), Color(), kIntrinsics, kIdentity),
+               std::invalid_argument);
   auto bad_k = kIntrinsics;
   bad_k(0, 0) = 0;
-  EXPECT_THROW(map.Integrate(Depth(), Color(), bad_k, kIdentity), std::invalid_argument);
+  EXPECT_THROW(map.Integrate(Depth(), Color(), bad_k, kIdentity),
+               std::invalid_argument);
   auto bad_pose = kIdentity;
   bad_pose.linear()(0, 0) = 2;
-  EXPECT_THROW(map.Integrate(Depth(), Color(), kIntrinsics, bad_pose), std::invalid_argument);
+  EXPECT_THROW(map.Integrate(Depth(), Color(), kIntrinsics, bad_pose),
+               std::invalid_argument);
   EXPECT_EQ(map.size(), 0u);
 }
 
 TEST(TsdfMap, GrayscaleAndExactZeroLayerAreExtractedWithoutDuplicates) {
   TsdfMap map(TsdfParameters{});
-  map.Integrate(Depth(2.025f), cv::Mat(64, 64, CV_8U, cv::Scalar(77)), kIntrinsics, kIdentity);
+  map.Integrate(Depth(2.025f), cv::Mat(64, 64, CV_8U, cv::Scalar(77)),
+                kIntrinsics, kIdentity);
   const auto points = map.points();
   ASSERT_GT(points.size(), 100u);
   for (const auto& point : points) {

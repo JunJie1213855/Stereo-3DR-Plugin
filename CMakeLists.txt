@@ -22,13 +22,12 @@ find_package(Ceres 2.0 REQUIRED)
 find_package(yaml-cpp REQUIRED)
 
 add_library(stereo_recon_lib SHARED
-  src/stereo/stereo_matcher.cpp
-  src/stereo/igev_processing.cpp
-  src/stereo/s2m2_processing.cpp
-  src/stereo/reconstruction.cpp
-  src/stereo/tsdf_map.cpp
-  src/stereo/point_cloud_ba.cpp
-  src/stereo/submap_mapper.cpp
+  src/StereoMatch.cc
+  src/RawCloudWriter.cc
+  src/Reconstruction.cc
+  src/TsdfMap.cc
+  src/PointCloudBa.cc
+  src/SubmapMapper.cc
 )
 target_compile_features(stereo_recon_lib PUBLIC cxx_std_17)
 target_include_directories(stereo_recon_lib PUBLIC
@@ -39,14 +38,14 @@ target_include_directories(stereo_recon_lib PUBLIC
 target_link_libraries(stereo_recon_lib PUBLIC Eigen3::Eigen ${OpenCV_LIBS}
   PRIVATE Ceres::ceres yaml-cpp)
 
-add_executable(stereo_reconstruction_node src/stereo_reconstruction_node.cpp)
+add_executable(stereo_reconstruction_node src/StereoReconstructionNode.cc)
 ament_target_dependencies(stereo_reconstruction_node
   rclcpp std_msgs sensor_msgs nav_msgs geometry_msgs std_srvs
   tf2_ros cv_bridge message_filters)
 target_link_libraries(stereo_reconstruction_node stereo_recon_lib Threads::Threads)
 include(cmake/TensorRTBackend.cmake)
 
-add_executable(stereo_ba_offline src/stereo_ba_offline.cpp)
+add_executable(stereo_ba_offline src/StereoBaOffline.cc)
 target_link_libraries(stereo_ba_offline stereo_recon_lib)
 
 install(TARGETS stereo_recon_lib stereo_reconstruction_node stereo_ba_offline
@@ -62,12 +61,17 @@ install(FILES README.md LICENSE.txt DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
   find_package(ament_cmake_gtest REQUIRED)
-  foreach(test_name IN ITEMS stereo_reconstruction igev_processing s2m2_processing tsdf_map)
-    ament_add_gtest(test_${test_name} test/${test_name}_test.cpp)
+  function(add_stereo_test test_name test_file)
+    ament_add_gtest(test_${test_name} test/${test_file})
     target_link_libraries(test_${test_name} stereo_recon_lib)
-  endforeach()
+  endfunction()
+  add_stereo_test(raw_cloud_writer RawCloudWriterTest.cc)
+  add_stereo_test(stereo_reconstruction StereoReconstructionTest.cc)
+  add_stereo_test(igev_processing IgevProcessingTest.cc)
+  add_stereo_test(s2m2_processing S2m2ProcessingTest.cc)
+  add_stereo_test(tsdf_map TsdfMapTest.cc)
   if(STEREO_RECON_ENABLE_TENSORRT)
-    ament_add_gtest(test_tensorrt_runtime test/tensorrt_runtime_test.cpp)
+    ament_add_gtest(test_tensorrt_runtime test/TensorrtRuntimeTest.cc)
     target_link_libraries(test_tensorrt_runtime stereo_recon_lib)
   endif()
 endif()

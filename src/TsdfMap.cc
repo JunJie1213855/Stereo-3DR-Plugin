@@ -1,4 +1,4 @@
-#include "stereo_recon/stereo/tsdf_map.h"
+#include "TsdfMap.h"
 
 #include <algorithm>
 #include <array>
@@ -12,10 +12,11 @@ constexpr float kZero = 1e-6f;
 
 ColorPoint MakeSurfacePoint(const Eigen::Vector3d& position,
                             const Eigen::Vector3f& color) {
-  return {position,
-          static_cast<uint8_t>(std::lround(std::clamp(color.x(), 0.0f, 255.0f))),
-          static_cast<uint8_t>(std::lround(std::clamp(color.y(), 0.0f, 255.0f))),
-          static_cast<uint8_t>(std::lround(std::clamp(color.z(), 0.0f, 255.0f)))};
+  return {
+      position,
+      static_cast<uint8_t>(std::lround(std::clamp(color.x(), 0.0f, 255.0f))),
+      static_cast<uint8_t>(std::lround(std::clamp(color.y(), 0.0f, 255.0f))),
+      static_cast<uint8_t>(std::lround(std::clamp(color.z(), 0.0f, 255.0f)))};
 }
 }  // namespace
 
@@ -25,9 +26,10 @@ TsdfMap::TsdfMap(const TsdfParameters& parameters) : parameters_(parameters) {
       parameters.truncation_distance < parameters.voxel_size ||
       !std::isfinite(parameters.max_weight) || parameters.max_weight < 1 ||
       !std::isfinite(parameters.min_weight) || parameters.min_weight <= 0 ||
-      parameters.min_weight > parameters.max_weight ||
-      !parameters.max_voxels || parameters.integration_stride <= 0) {
-    throw std::invalid_argument("Invalid TSDF voxel size, truncation, weights, capacity or stride");
+      parameters.min_weight > parameters.max_weight || !parameters.max_voxels ||
+      parameters.integration_stride <= 0) {
+    throw std::invalid_argument(
+        "Invalid TSDF voxel size, truncation, weights, capacity or stride");
   }
 }
 
@@ -40,7 +42,8 @@ size_t TsdfMap::Hash::operator()(const Key& key) const {
   return seed;
 }
 
-std::optional<TsdfMap::Key> TsdfMap::GridKey(const Eigen::Vector3d& world) const {
+std::optional<TsdfMap::Key> TsdfMap::GridKey(
+    const Eigen::Vector3d& world) const {
   const Eigen::Array3d grid = (world / parameters_.voxel_size).array().floor();
   if (!grid.isFinite().all() || (grid.abs() > 9e18).any()) return std::nullopt;
   return Key{static_cast<int64_t>(grid.x()), static_cast<int64_t>(grid.y()),
@@ -57,8 +60,8 @@ Eigen::Vector3d TsdfMap::Center(const Key& key) const {
 // Amanatides-Woo traversal in world voxel coordinates. Parameter t is camera
 // optical Z, so the allocation band has the same units as the depth residual.
 bool TsdfMap::AllocateRay(const Eigen::Vector3d& origin,
-                          const Eigen::Vector3d& direction,
-                          double begin, double end) {
+                          const Eigen::Vector3d& direction, double begin,
+                          double end) {
   const auto first = GridKey(origin + begin * direction);
   if (!first) return false;
   Key key = *first;
@@ -99,18 +102,22 @@ bool TsdfMap::Integrate(const cv::Mat& depth, const cv::Mat& color,
                         const cv::Matx33d& intrinsics,
                         const Eigen::Isometry3d& world_from_camera) {
   const Eigen::Matrix3d rotation = world_from_camera.linear();
-  if (depth.empty() || depth.type() != CV_32FC1 || depth.size() != color.size() ||
+  if (depth.empty() || depth.type() != CV_32FC1 ||
+      depth.size() != color.size() ||
       (color.type() != CV_8UC1 && color.type() != CV_8UC3) ||
       !cv::checkRange(cv::Mat(intrinsics)) || intrinsics(0, 0) <= 0 ||
       intrinsics(1, 1) <= 0 || std::abs(intrinsics(0, 1)) > 1e-9 ||
-      std::abs(intrinsics(1, 0)) > 1e-9 ||
-      std::abs(intrinsics(2, 0)) > 1e-9 || std::abs(intrinsics(2, 1)) > 1e-9 ||
+      std::abs(intrinsics(1, 0)) > 1e-9 || std::abs(intrinsics(2, 0)) > 1e-9 ||
+      std::abs(intrinsics(2, 1)) > 1e-9 ||
       std::abs(intrinsics(2, 2) - 1.0) > 1e-9 ||
       !world_from_camera.matrix().allFinite() ||
-      (rotation.transpose() * rotation - Eigen::Matrix3d::Identity()).norm() > 1e-3 ||
+      (rotation.transpose() * rotation - Eigen::Matrix3d::Identity()).norm() >
+          1e-3 ||
       std::abs(rotation.determinant() - 1.0) > 1e-3 ||
-      (world_from_camera.matrix().row(3) - Eigen::RowVector4d(0, 0, 0, 1)).norm() > 1e-9) {
-    throw std::invalid_argument("Invalid TSDF depth, color, pinhole intrinsics or rigid pose");
+      (world_from_camera.matrix().row(3) - Eigen::RowVector4d(0, 0, 0, 1))
+              .norm() > 1e-9) {
+    throw std::invalid_argument(
+        "Invalid TSDF depth, color, pinhole intrinsics or rigid pose");
   }
   const double fx = intrinsics(0, 0), fy = intrinsics(1, 1);
   const double cx = intrinsics(0, 2), cy = intrinsics(1, 2);
@@ -118,13 +125,16 @@ bool TsdfMap::Integrate(const cv::Mat& depth, const cv::Mat& color,
   bool capacity_reached = false;
   // Allocation samples rays; the following voxel-centric pass always samples
   // the full-resolution depth and gives at most one observation per voxel.
-  for (int y = 0; y < depth.rows && !capacity_reached; y += parameters_.integration_stride) {
-    for (int x = 0; x < depth.cols && !capacity_reached; x += parameters_.integration_stride) {
+  for (int y = 0; y < depth.rows && !capacity_reached;
+       y += parameters_.integration_stride) {
+    for (int x = 0; x < depth.cols && !capacity_reached;
+         x += parameters_.integration_stride) {
       const double z = depth.at<float>(y, x);
       if (!std::isfinite(z) || z <= 0) continue;
       const Eigen::Vector3d ray((x - cx) / fx, (y - cy) / fy, 1.0);
-      capacity_reached = AllocateRay(world_from_camera.translation(), rotation * ray,
-                                     std::max(1e-6, z - mu), z + mu);
+      capacity_reached =
+          AllocateRay(world_from_camera.translation(), rotation * ray,
+                      std::max(1e-6, z - mu), z + mu);
     }
   }
   const Eigen::Isometry3d camera_from_world = world_from_camera.inverse();
@@ -134,7 +144,8 @@ bool TsdfMap::Integrate(const cv::Mat& depth, const cv::Mat& color,
     if (camera.z() > 0) {
       const double u = fx * camera.x() / camera.z() + cx;
       const double v = fy * camera.y() / camera.z() + cy;
-      if (u >= -0.5 && u < depth.cols - 0.5 && v >= -0.5 && v < depth.rows - 0.5) {
+      if (u >= -0.5 && u < depth.cols - 0.5 && v >= -0.5 &&
+          v < depth.rows - 0.5) {
         const int x = static_cast<int>(std::floor(u + 0.5));
         const int y = static_cast<int>(std::floor(v + 0.5));
         const double z = depth.at<float>(y, x);
@@ -144,7 +155,8 @@ bool TsdfMap::Integrate(const cv::Mat& depth, const cv::Mat& color,
           const float old_weight = voxel.sdf.weight;
           voxel.sdf.distance = (old_weight * voxel.sdf.distance + distance) /
                                (old_weight + 1.0f);
-          voxel.sdf.weight = std::min(old_weight + 1.0f, parameters_.max_weight);
+          voxel.sdf.weight =
+              std::min(old_weight + 1.0f, parameters_.max_weight);
           // Surface color only: distant free-space updates must not repaint
           // an unrelated surface. Crossing endpoints lie within one voxel.
           if (std::abs(sdf) <= parameters_.voxel_size) {
@@ -157,15 +169,18 @@ bool TsdfMap::Integrate(const cv::Mat& depth, const cv::Mat& color,
             }
             voxel.color = (voxel.color_weight * voxel.color + rgb) /
                           (voxel.color_weight + 1.0f);
-            voxel.color_weight = std::min(voxel.color_weight + 1.0f,
-                                           parameters_.max_weight);
+            voxel.color_weight =
+                std::min(voxel.color_weight + 1.0f, parameters_.max_weight);
           }
         }
       }
     }
-    // Failed allocations at occlusion/frustum borders must not consume capacity.
-    if (voxel.sdf.weight == 0) it = voxels_.erase(it);
-    else ++it;
+    // Failed allocations at occlusion/frustum borders must not consume
+    // capacity.
+    if (voxel.sdf.weight == 0)
+      it = voxels_.erase(it);
+    else
+      ++it;
   }
   return capacity_reached;
 }
@@ -183,8 +198,10 @@ std::vector<ColorPoint> TsdfMap::points() const {
   result.reserve(voxels_.size() / 3);
   const auto observed = [this](const Key& key) -> const Voxel* {
     const auto it = voxels_.find(key);
-    return it != voxels_.end() && it->second.sdf.weight >= parameters_.min_weight
-               ? &it->second : nullptr;
+    return it != voxels_.end() &&
+                   it->second.sdf.weight >= parameters_.min_weight
+               ? &it->second
+               : nullptr;
   };
   for (const auto& entry : voxels_) {
     const auto& key = entry.first;
@@ -192,13 +209,16 @@ std::vector<ColorPoint> TsdfMap::points() const {
     if (voxel.sdf.weight < parameters_.min_weight) continue;
     const Eigen::Vector3d center = Center(key);
     const std::array<Key, 3> positive{{{key.x + 1, key.y, key.z},
-                                     {key.x, key.y + 1, key.z},
-                                     {key.x, key.y, key.z + 1}}};
+                                       {key.x, key.y + 1, key.z},
+                                       {key.x, key.y, key.z + 1}}};
     if (std::abs(voxel.sdf.distance) <= kZero) {
       bool positive_seen = false, negative_seen = false;
-      const std::array<Key, 6> neighbours{{positive[0], positive[1], positive[2],
-          {key.x - 1, key.y, key.z}, {key.x, key.y - 1, key.z},
-          {key.x, key.y, key.z - 1}}};
+      const std::array<Key, 6> neighbours{{positive[0],
+                                           positive[1],
+                                           positive[2],
+                                           {key.x - 1, key.y, key.z},
+                                           {key.x, key.y - 1, key.z},
+                                           {key.x, key.y, key.z - 1}}};
       for (const auto& neighbour : neighbours) {
         const auto* other = observed(neighbour);
         if (other) {
@@ -206,18 +226,22 @@ std::vector<ColorPoint> TsdfMap::points() const {
           negative_seen |= other->sdf.distance < -kZero;
         }
       }
-      if (positive_seen && negative_seen) result.push_back(MakeSurfacePoint(center, voxel.color));
+      if (positive_seen && negative_seen)
+        result.push_back(MakeSurfacePoint(center, voxel.color));
       continue;
     }
     for (const auto& neighbour : positive) {
       const auto* other = observed(neighbour);
       if (!other || std::abs(other->sdf.distance) <= kZero ||
-          (voxel.sdf.distance > 0) == (other->sdf.distance > 0)) continue;
+          (voxel.sdf.distance > 0) == (other->sdf.distance > 0))
+        continue;
       const double t = static_cast<double>(voxel.sdf.distance) /
                        (voxel.sdf.distance - other->sdf.distance);
-      const Eigen::Vector3d position = center + t * (Center(neighbour) - center);
+      const Eigen::Vector3d position =
+          center + t * (Center(neighbour) - center);
       const float color_t = static_cast<float>(t);
-      Eigen::Vector3f rgb = (1.0f - color_t) * voxel.color + color_t * other->color;
+      Eigen::Vector3f rgb =
+          (1.0f - color_t) * voxel.color + color_t * other->color;
       if (voxel.color_weight == 0) rgb = other->color;
       if (other->color_weight == 0) rgb = voxel.color;
       result.push_back(MakeSurfacePoint(position, rgb));

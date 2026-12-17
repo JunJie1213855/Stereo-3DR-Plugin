@@ -81,3 +81,13 @@ BA 模式下地图和当前建图帧点云使用 `stereo_map`，新增 `/stereo/
 详细参数、S2M2 的 RGB/NCHW 输入（UINT8、FP32 或 FP16，数值范围 0–255）和居中补边约定见 [重建说明](docs/stereo_reconstruction.md)，代码流程见 [代码说明](docs/stereo_code_walkthrough.md)。默认使用 TSDF 融合，`fusion_method:=voxel` 可切换体素质心融合；参数与算法见 [TSDF 融合说明](docs/tsdf_fusion.md)。
 
 S2M2 S/M/L 共用 `backend:=s2m2`，通过 `engine_path` 选择模型；`.model` 扩展名可直接用于 TensorRT engine。当前 L engine 输入为 FP32 `[1,3,480,768]`，图内包含归一化，节点会按实际输入类型转换数据。
+
+## 原始多帧世界点云
+
+通过 raw_cloud_export:=true 和 raw_cloud_path:=/绝对路径/raw_world.ply 独立逐帧导出所有有效深度像素的世界坐标点云，无像素抽样或 TSDF，默认使用 raw_cloud_voxel_size:=0.05 的全局体素滤波（设为 0 关闭）；确认写盘使用 /stereo/save_raw_cloud。详见 [raw_world_cloud.md](docs/raw_world_cloud.md)。
+
+## 代码结构与规范
+
+头文件平铺在 include/，实现平铺在 src/，采用 UpperCamelCase 文件名与 .h/.cc 后缀。
+三种匹配后端及 TensorRT 处理统一在 StereoMatch.h/.cc，以 CRTP + std::variant 替代虚基类。
+阅读 [CodeLayout.md](docs/CodeLayout.md)；格式检查运行 python3 scripts/check_cpp_style.py（需先 source 工作空间环境）。

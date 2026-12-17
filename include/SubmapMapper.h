@@ -1,5 +1,5 @@
-#ifndef STEREO_RECON_STEREO_SUBMAP_MAPPER_H_
-#define STEREO_RECON_STEREO_SUBMAP_MAPPER_H_
+#ifndef STEREO_RECON_INCLUDE_SUBMAPMAPPER_H_
+#define STEREO_RECON_INCLUDE_SUBMAPMAPPER_H_
 
 #include <deque>
 #include <functional>
@@ -8,9 +8,9 @@
 #include <string>
 #include <vector>
 
-#include "stereo_recon/stereo/point_cloud_ba.h"
-#include "stereo_recon/stereo/reconstruction.h"
-#include "stereo_recon/stereo/tsdf_map.h"
+#include "PointCloudBa.h"
+#include "Reconstruction.h"
+#include "TsdfMap.h"
 
 namespace stereo_recon {
 
@@ -82,4 +82,4 @@ void SaveTrajectory(const std::string& path,
 
 }  // namespace stereo_recon
 
-#endif  // STEREO_RECON_STEREO_SUBMAP_MAPPER_H_
+#endif  // STEREO_RECON_INCLUDE_SUBMAPMAPPER_H_

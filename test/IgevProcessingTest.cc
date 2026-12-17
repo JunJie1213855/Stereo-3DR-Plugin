@@ -1,12 +1,9 @@
-#include "stereo_recon/stereo/igev_processing.h"
-
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 
+#include "StereoMatch.h"
 #include "gtest/gtest.h"
-
-#include "stereo_recon/stereo/stereo_matcher.h"
 
 namespace stereo_recon {
 
@@ -124,7 +121,7 @@ TEST(IgevOutput, ConvertsInvalidValuesToNanAndRejectsAmbiguousShapes) {
 TEST(IgevBackend, MissingEngineOrDisabledBuildGivesAnException) {
   IgevParameters parameters;
   parameters.engine_path = "/nonexistent/msckf_igev.engine";
-  EXPECT_THROW(CreateStereoMatcher("igev", SgbmParameters{}, parameters),
+  EXPECT_THROW(CreateStereoMatch("igev", SgbmParameters{}, parameters),
                std::runtime_error);
 }
 }  // namespace stereo_recon

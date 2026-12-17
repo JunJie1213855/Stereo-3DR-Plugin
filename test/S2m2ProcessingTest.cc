@@ -1,12 +1,9 @@
-#include "stereo_recon/stereo/s2m2_processing.h"
-
 #include <cmath>
 #include <limits>
 #include <stdexcept>
 
+#include "StereoMatch.h"
 #include "gtest/gtest.h"
-
-#include "stereo_recon/stereo/stereo_matcher.h"
 
 namespace stereo_recon {
 
@@ -115,8 +112,8 @@ TEST(S2m2Output, RejectsNonfiniteMeasurementsAndSupportsFp16) {
 TEST(S2m2Backend, MissingEngineOrDisabledBuildGivesAnException) {
   S2m2Parameters parameters;
   parameters.engine_path = "/nonexistent/msckf_s2m2.engine";
-  EXPECT_THROW(CreateStereoMatcher("s2m2", SgbmParameters{}, IgevParameters{},
-                                   parameters),
-               std::runtime_error);
+  EXPECT_THROW(
+      CreateStereoMatch("s2m2", SgbmParameters{}, IgevParameters{}, parameters),
+      std::runtime_error);
 }
 }  // namespace stereo_recon

@@ -1,20 +1,21 @@
+#include <gtest/gtest.h>
+
 #include <cmath>
 #include <cstdlib>
 #include <string>
 
-#include <gtest/gtest.h>
-
-#include "stereo_recon/stereo/stereo_matcher.h"
+#include "StereoMatch.h"
 
 namespace stereo_recon {
 namespace {
 
 TEST(TensorRtRuntime, IgevGpuInferencePreservesDisparityAndCropsPadding) {
   const char* directory = std::getenv("STEREO_RECON_TRT_SMOKE_DIR");
-  if (!directory) GTEST_SKIP() << "Set STEREO_RECON_TRT_SMOKE_DIR to generated engines";
+  if (!directory)
+    GTEST_SKIP() << "Set STEREO_RECON_TRT_SMOKE_DIR to generated engines";
   IgevParameters parameters;
   parameters.engine_path = std::string(directory) + "/igev_smoke.engine";
-  IgevMatcher matcher(parameters);
+  StereoMatch matcher("igev-stereo", SgbmParameters{}, parameters);
   matcher.ValidateInputSize(cv::Size(60, 30));
   const cv::Mat left(30, 60, CV_8UC1, cv::Scalar(70));
   const cv::Mat right(30, 60, CV_8UC1, cv::Scalar(62));
@@ -22,19 +23,22 @@ TEST(TensorRtRuntime, IgevGpuInferencePreservesDisparityAndCropsPadding) {
   ASSERT_EQ(CV_32FC1, disparity.type());
   ASSERT_EQ(left.size(), disparity.size());
   EXPECT_LT(cv::norm(disparity, cv::Mat(left.size(), CV_32F, cv::Scalar(16)),
-                     cv::NORM_INF), 1e-5);
+                     cv::NORM_INF),
+            1e-5);
   // A second frame exercises reuse of the same stream/context/buffers.
   const auto next = matcher.Compute(right, right);
-  EXPECT_LT(cv::norm(next, cv::Mat(left.size(), CV_32F, cv::Scalar(8)),
-                     cv::NORM_INF), 1e-5);
+  EXPECT_LT(
+      cv::norm(next, cv::Mat(left.size(), CV_32F, cv::Scalar(8)), cv::NORM_INF),
+      1e-5);
 }
 
 void CheckS2m2GpuInference(const char* engine_filename) {
   const char* directory = std::getenv("STEREO_RECON_TRT_SMOKE_DIR");
-  if (!directory) GTEST_SKIP() << "Set STEREO_RECON_TRT_SMOKE_DIR to generated engines";
+  if (!directory)
+    GTEST_SKIP() << "Set STEREO_RECON_TRT_SMOKE_DIR to generated engines";
   S2m2Parameters parameters;
   parameters.engine_path = std::string(directory) + "/" + engine_filename;
-  S2m2Matcher matcher(parameters);
+  StereoMatch matcher("s2m2", SgbmParameters{}, IgevParameters{}, parameters);
   matcher.ValidateInputSize(cv::Size(60, 34));
   const cv::Mat left(34, 60, CV_8UC3, cv::Scalar(70, 70, 70));
   const cv::Mat right(34, 60, CV_8UC3, cv::Scalar(62, 62, 62));
@@ -54,7 +58,6 @@ void CheckS2m2GpuInference(const char* engine_filename) {
   }
   EXPECT_EQ(1, invalid);
 }
-
 
 TEST(TensorRtRuntime, S2m2GpuInferenceAppliesQualityMaskAtCroppedPixel) {
   CheckS2m2GpuInference("s2m2_smoke.engine");

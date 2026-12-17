@@ -309,8 +309,8 @@ For the implementation stages and thread/geometry contracts, see
 [the Stereo code walkthrough](stereo_code_walkthrough.md).
 
 Implement `StereoMatcher::Compute()` and `name()`, then register the backend in
-`CreateStereoMatcher()`. The virtual interface is in
-`include/stereo_recon/stereo/stereo_matcher.h`. The contract is:
+`CreateStereoMatch()`. The virtual interface is in
+`include/StereoMatch.h`. The contract is:
 
 - equally sized, rectified mono8/BGR8 inputs;
 - `CV_32FC1` output at the input resolution;

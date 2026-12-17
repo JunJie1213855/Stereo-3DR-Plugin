@@ -1,5 +1,5 @@
-#ifndef STEREO_RECON_STEREO_TSDF_MAP_H_
-#define STEREO_RECON_STEREO_TSDF_MAP_H_
+#ifndef STEREO_RECON_INCLUDE_TSDFMAP_H_
+#define STEREO_RECON_INCLUDE_TSDFMAP_H_
 
 #include <cstddef>
 #include <cstdint>
@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "stereo_recon/stereo/reconstruction.h"
+#include "Reconstruction.h"
 
 namespace stereo_recon {
 
@@ -17,7 +17,8 @@ struct TsdfParameters {
   float max_weight = 100.0f;
   float min_weight = 1.0f;
   size_t max_voxels = 500000;
-  int integration_stride = 2;  // Allocation rays only; integration uses full depth.
+  int integration_stride =
+      2;  // Allocation rays only; integration uses full depth.
 };
 
 struct TsdfSample {
@@ -32,7 +33,8 @@ class TsdfMap {
  public:
   explicit TsdfMap(const TsdfParameters& parameters);
   // depth: optical Z in metres, CV_32FC1, NaN/zero invalid; color: mono8/BGR8.
-  // Returns true if capacity prevented an allocation. Existing voxels still fuse.
+  // Returns true if capacity prevented an allocation. Existing voxels still
+  // fuse.
   bool Integrate(const cv::Mat& depth, const cv::Mat& color,
                  const cv::Matx33d& intrinsics,
                  const Eigen::Isometry3d& world_from_camera);
@@ -49,7 +51,9 @@ class TsdfMap {
       return x == other.x && y == other.y && z == other.z;
     }
   };
-  struct Hash { size_t operator()(const Key& key) const; };
+  struct Hash {
+    size_t operator()(const Key& key) const;
+  };
   struct Voxel {
     TsdfSample sdf;
     Eigen::Vector3f color = Eigen::Vector3f::Zero();
@@ -64,4 +68,4 @@ class TsdfMap {
 };
 
 }  // namespace stereo_recon
-#endif  // STEREO_RECON_STEREO_TSDF_MAP_H_
+#endif  // STEREO_RECON_INCLUDE_TSDFMAP_H_

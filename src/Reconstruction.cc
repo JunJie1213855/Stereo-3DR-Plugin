@@ -1,4 +1,4 @@
-#include "stereo_recon/stereo/reconstruction.h"
+#include "Reconstruction.h"
 
 #include <algorithm>
 #include <cmath>

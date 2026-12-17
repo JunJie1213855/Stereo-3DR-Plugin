@@ -1,5 +1,5 @@
-#ifndef STEREO_RECON_STEREO_POINT_CLOUD_BA_H_
-#define STEREO_RECON_STEREO_POINT_CLOUD_BA_H_
+#ifndef STEREO_RECON_INCLUDE_POINTCLOUDBA_H_
+#define STEREO_RECON_INCLUDE_POINTCLOUDBA_H_
 
 #include <cstddef>
 #include <cstdint>
@@ -88,4 +88,4 @@ class PointCloudBundleAdjuster {
 
 }  // namespace stereo_recon
 
-#endif  // STEREO_RECON_STEREO_POINT_CLOUD_BA_H_
+#endif  // STEREO_RECON_INCLUDE_POINTCLOUDBA_H_

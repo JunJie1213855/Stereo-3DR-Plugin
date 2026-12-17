@@ -1,3 +1,5 @@
+#include "StereoMatch.h"
+
 #include <algorithm>
 #include <cmath>
 #include <cstddef>
@@ -12,16 +14,311 @@
 #include <string>
 #include <vector>
 
+#include "opencv2/dnn.hpp"
+#include "opencv2/imgproc.hpp"
+#if STEREO_RECON_ENABLE_TENSORRT
 #include "NvInfer.h"
 #include "NvInferPlugin.h"
-// CUDA SDK 使用平铺的头文件名，没有可添加的项目子目录。
 #include "cuda_runtime_api.h"  // NOLINT(build/include_subdir)
-
-#include "stereo_recon/stereo/igev_processing.h"
-#include "stereo_recon/stereo/s2m2_processing.h"
-#include "stereo_recon/stereo/stereo_matcher.h"
-
+#endif
 namespace stereo_recon {
+
+namespace {
+cv::Mat MakeColorImage(const cv::Mat& image) {
+  if (image.type() == CV_8UC3) {
+    return image;
+  }
+  if (image.type() != CV_8UC1) {
+    throw std::invalid_argument("IGEV expects mono8 or BGR8 images");
+  }
+  cv::Mat color;
+  cv::cvtColor(image, color, cv::COLOR_GRAY2BGR);
+  return color;
+}
+}  // namespace
+
+IgevInput PrepareIgevInput(const cv::Mat& left, const cv::Mat& right,
+                           cv::Size network_size,
+                           const std::string& padding_mode) {
+  if (left.empty() || left.size() != right.size() ||
+      network_size.width < left.cols || network_size.height < left.rows) {
+    throw std::invalid_argument(
+        "IGEV inputs must have equal, nonempty sizes fitting the engine; "
+        "image resizing is not implicit");
+  }
+  // 阶段 1：只补边以满足 engine 尺寸，记录原图 ROI，不改变相机内参与视差尺度。
+  const int pad_x = network_size.width - left.cols;
+  const int pad_y = network_size.height - left.rows;
+  int x = 0, y = 0, border = cv::BORDER_CONSTANT;
+  if (padding_mode == "sintel") {
+    x = pad_x / 2;
+    y = pad_y / 2;
+    border = cv::BORDER_REPLICATE;
+  } else if (padding_mode != "right_bottom") {
+    throw std::invalid_argument(
+        "IGEV padding_mode must be right_bottom or sintel");
+  }
+  cv::Mat left_padded, right_padded;
+  cv::copyMakeBorder(MakeColorImage(left), left_padded, y, pad_y - y, x,
+                     pad_x - x, border | cv::BORDER_ISOLATED,
+                     cv::Scalar(0, 0, 0));
+  cv::copyMakeBorder(MakeColorImage(right), right_padded, y, pad_y - y, x,
+                     pad_x - x, border | cv::BORDER_ISOLATED,
+                     cv::Scalar(0, 0, 0));
+  // 阶段 2：BGR→RGB、HWC→NCHW、uint8→float32，值域仍为 [0,255]。
+  // 模型图内已有 2*(image/255)-1；这里再次归一化会直接改变推理结果。
+  return {cv::dnn::blobFromImage(left_padded, 1.0, cv::Size(), cv::Scalar(),
+                                 true, false),
+          cv::dnn::blobFromImage(right_padded, 1.0, cv::Size(), cv::Scalar(),
+                                 true, false),
+          network_size, cv::Rect(x, y, left.cols, left.rows)};
+}
+
+cv::Mat RestoreIgevDisparity(const cv::Mat& output, const IgevInput& input) {
+  if (output.empty() || output.channels() != 1 ||
+      (output.depth() != CV_32F && output.depth() != CV_16F) ||
+      output.dims < 2 || output.dims > 4 ||
+      output.size[output.dims - 2] != input.network_size.height ||
+      output.size[output.dims - 1] != input.network_size.width) {
+    throw std::invalid_argument(
+        "IGEV final disparity must be FP32/FP16 [H,W], [1,H,W] "
+        "or [1,1,H,W] at engine input resolution");
+  }
+  for (int dimension = 0; dimension < output.dims - 2; ++dimension) {
+    if (output.size[dimension] != 1) {
+      throw std::invalid_argument(
+          "IGEV output must contain exactly one disparity image");
+    }
+  }
+  const cv::Rect bounds(0, 0, input.network_size.width,
+                        input.network_size.height);
+  if (input.image_roi.empty() ||
+      (bounds & input.image_roi) != input.image_roi) {
+    throw std::invalid_argument("Invalid IGEV unpadding region");
+  }
+  // 阶段 3：恢复 FP32 并裁回原始区域。IGEV 输出已是像素视差，不要再除以 16。
+  cv::Mat floats;
+  output.convertTo(floats, CV_32F);
+  if (!floats.isContinuous()) {
+    floats = floats.clone();
+  }
+  cv::Mat disparity =
+      floats.reshape(1, input.network_size.height)(input.image_roi).clone();
+  for (int y = 0; y < disparity.rows; ++y) {
+    auto* values = disparity.ptr<float>(y);
+    for (int x = 0; x < disparity.cols; ++x) {
+      if (!std::isfinite(values[x]) || values[x] <= 0) {
+        values[x] = std::numeric_limits<float>::quiet_NaN();
+      }
+    }
+  }
+  return disparity;
+}
+
+namespace {
+// 自适应池化用 floor/ceil 窗口，尺寸不可整除时相邻窗口允许重叠。
+// INTER_AREA 的采样窗口不同，不能替代 PyTorch adaptive_avg_pool2d。
+cv::Mat AdaptiveAveragePool(const cv::Mat& padded, int pool_h, int pool_w) {
+  // PyTorch adaptive_avg_pool2d uses floor(start) and ceil(end), including
+  // overlapping bins for non-divisible sizes. cv::INTER_AREA is not equivalent.
+  cv::Mat pooled(pool_h, pool_w, CV_32FC3);
+  for (int y = 0; y < pool_h; ++y) {
+    const int y0 =
+        static_cast<int>(static_cast<int64_t>(y) * padded.rows / pool_h);
+    const int y1 = static_cast<int>(
+        (static_cast<int64_t>(y + 1) * padded.rows + pool_h - 1) / pool_h);
+    for (int x = 0; x < pool_w; ++x) {
+      const int x0 =
+          static_cast<int>(static_cast<int64_t>(x) * padded.cols / pool_w);
+      const int x1 = static_cast<int>(
+          (static_cast<int64_t>(x + 1) * padded.cols + pool_w - 1) / pool_w);
+      cv::Vec3f sum(0, 0, 0);
+      for (int py = y0; py < y1; ++py) {
+        for (int px = x0; px < x1; ++px) {
+          const auto v = padded.at<cv::Vec3b>(py, px);
+          for (int c = 0; c < 3; ++c) {
+            sum[c] += v[c];
+          }
+        }
+      }
+      pooled.at<cv::Vec3f>(y, x) =
+          sum / static_cast<float>((y1 - y0) * (x1 - x0));
+    }
+  }
+  return pooled;
+}
+
+cv::Mat PrepareImage(const cv::Mat& image, cv::Size size, const cv::Rect& roi) {
+  // 阶段 1：先在 BGR/灰度空间居中补边，最后统一转成 RGB NCHW。
+  cv::Mat color;
+  if (image.type() == CV_8UC1) {
+    cv::cvtColor(image, color, cv::COLOR_GRAY2BGR);
+  } else if (image.type() == CV_8UC3) {
+    color = image;
+  } else {
+    throw std::invalid_argument("S2M2 expects mono8 or BGR8 images");
+  }
+  cv::Mat padded;
+  cv::copyMakeBorder(color, padded, roi.y, size.height - roi.y - image.rows,
+                     roi.x, size.width - roi.x - image.cols,
+                     cv::BORDER_CONSTANT | cv::BORDER_ISOLATED, cv::Scalar());
+  // 阶段 2：用低分辨率图像填充边缘，原图区域稍后恢复。
+  const auto pooled =
+      AdaptiveAveragePool(padded, image.rows / 32, image.cols / 32);
+  cv::Mat filled;
+  cv::resize(pooled, filled, size, 0, 0, cv::INTER_LINEAR);
+  // 阶段 3：恢复原图像素，边缘保留插值结果；同时交换 BGR/RGB 通道。
+  // torch.to(uint8) 截断小数，而 OpenCV convertTo(CV_8U) 会四舍五入。
+  const int shape[] = {1, 3, size.height, size.width};
+  cv::Mat blob(4, shape, CV_8UC1);
+  for (int y = 0; y < size.height; ++y) {
+    for (int x = 0; x < size.width; ++x) {
+      const bool original = roi.contains(cv::Point(x, y));
+      for (int c = 0; c < 3; ++c) {
+        const float value =
+            original ? color.at<cv::Vec3b>(y - roi.y, x - roi.x)[2 - c]
+                     : filled.at<cv::Vec3f>(y, x)[2 - c];
+        blob.ptr<uint8_t>(0, c)[y * size.width + x] =
+            static_cast<uint8_t>(std::clamp(value, 0.0f, 255.0f));
+      }
+    }
+  }
+  return blob;
+}
+
+cv::Mat CropOutput(const cv::Mat& output, const StereoTensorInput& input) {
+  if (output.empty() || output.channels() != 1 ||
+      (output.depth() != CV_32F && output.depth() != CV_16F) ||
+      output.dims < 2 || output.dims > 4 ||
+      output.size[output.dims - 2] != input.network_size.height ||
+      output.size[output.dims - 1] != input.network_size.width) {
+    throw std::invalid_argument(
+        "S2M2 outputs must be FP32/FP16 single images at engine input "
+        "resolution");
+  }
+  for (int i = 0; i < output.dims - 2; ++i) {
+    if (output.size[i] != 1) {
+      throw std::invalid_argument("S2M2 output must contain one image");
+    }
+  }
+  const cv::Rect bounds(0, 0, input.network_size.width,
+                        input.network_size.height);
+  if (input.image_roi.empty() ||
+      (bounds & input.image_roi) != input.image_roi) {
+    throw std::invalid_argument("Invalid S2M2 unpadding region");
+  }
+  cv::Mat floats;
+  output.convertTo(floats, CV_32F);
+  if (!floats.isContinuous()) {
+    floats = floats.clone();
+  }
+  return floats.reshape(1, input.network_size.height)(input.image_roi).clone();
+}
+}  // namespace
+
+StereoTensorInput PrepareS2m2Input(const cv::Mat& left, const cv::Mat& right,
+                                   cv::Size size) {
+  if (left.empty() || left.size() != right.size() || left.cols < 32 ||
+      left.rows < 32 || size.width < left.cols || size.height < left.rows ||
+      size.width % 32 || size.height % 32) {
+    throw std::invalid_argument(
+        "S2M2 expects equal images >=32 pixels fitting a multiple-of-32 "
+        "engine; "
+        "no implicit resize or transpose is allowed");
+  }
+  const cv::Rect roi((size.width - left.cols) / 2,
+                     (size.height - left.rows) / 2, left.cols, left.rows);
+  return {PrepareImage(left, size, roi), PrepareImage(right, size, roi), size,
+          roi};
+}
+
+cv::Mat RestoreS2m2Disparity(const cv::Mat& output, const cv::Mat& visibility,
+                             const cv::Mat& confidence,
+                             const StereoTensorInput& input,
+                             double min_confidence, double min_visibility) {
+  if (!std::isfinite(min_confidence) || !std::isfinite(min_visibility) ||
+      min_confidence < 0 || min_confidence > 1 || min_visibility < 0 ||
+      min_visibility > 1) {
+    throw std::invalid_argument(
+        "S2M2 confidence/visibility thresholds must be in [0,1]");
+  }
+  // 阶段 4：三个输出必须裁同一个 ROI，否则置信度会与视差错位。
+  // 只裁补边而不缩放，因此视差仍是原始图像的像素单位。
+  cv::Mat disparity = CropOutput(output, input);
+  const auto occ = CropOutput(visibility, input),
+             conf = CropOutput(confidence, input);
+  // output_occ 实际表示可见性；阈值失败统一写 NaN，几何层会跳过该像素。
+  for (int y = 0; y < disparity.rows; ++y) {
+    for (int x = 0; x < disparity.cols; ++x) {
+      auto& d = disparity.at<float>(y, x);
+      const float o = occ.at<float>(y, x), c = conf.at<float>(y, x);
+      if (!std::isfinite(d) || d <= 0 || !std::isfinite(o) ||
+          !std::isfinite(c) || o <= static_cast<float>(min_visibility) ||
+          c <= static_cast<float>(min_confidence)) {
+        d = std::numeric_limits<float>::quiet_NaN();
+      }
+    }
+  }
+  return disparity;
+}
+
+namespace {
+cv::Mat MakeGrayscaleImage(const cv::Mat& image) {
+  if (image.type() == CV_8UC1) {
+    return image;
+  }
+  if (image.type() != CV_8UC3) {
+    throw std::invalid_argument("StereoMatch expects mono8 or BGR8 images");
+  }
+  cv::Mat gray;
+  cv::cvtColor(image, gray, cv::COLOR_BGR2GRAY);
+  return gray;
+}
+}  // namespace
+
+SgbmMatch::SgbmMatch(const SgbmParameters& p) : parameters_(p) {
+  if (p.min_disparity < 0 || p.num_disparities <= 0 ||
+      p.num_disparities % 16 != 0 || p.block_size < 3 || p.block_size > 255 ||
+      p.block_size % 2 == 0 || p.uniqueness_ratio < 0 ||
+      p.speckle_window_size < 0 || p.speckle_range < 0 ||
+      p.pre_filter_cap <= 0) {
+    throw std::invalid_argument(
+        "Invalid SGBM parameters: disparities must be a "
+        "positive multiple of 16 and block_size odd >= 3");
+  }
+  const int area = p.block_size * p.block_size;
+  matcher_ = cv::StereoSGBM::create(
+      p.min_disparity, p.num_disparities, p.block_size, 8 * area, 32 * area,
+      p.disp12_max_diff, p.pre_filter_cap, p.uniqueness_ratio,
+      p.speckle_window_size, p.speckle_range, cv::StereoSGBM::MODE_SGBM_3WAY);
+}
+
+cv::Mat SgbmMatch::ComputeImpl(const cv::Mat& left, const cv::Mat& right) {
+  if (left.empty() || left.size() != right.size() ||
+      left.cols <= parameters_.min_disparity + parameters_.num_disparities +
+                       parameters_.block_size) {
+    throw std::invalid_argument(
+        "Stereo images are empty, mismatched or too narrow for SGBM");
+  }
+  cv::Mat raw, disparity;
+  matcher_->compute(MakeGrayscaleImage(left), MakeGrayscaleImage(right), raw);
+  // OpenCV SGBM 返回放大 16 倍的定点视差；统一接口要求原图像素单位。
+  raw.convertTo(disparity, CV_32F, 1.0 / 16.0);
+  const int invalid = (parameters_.min_disparity - 1) * 16;
+  for (int y = 0; y < raw.rows; ++y) {
+    const auto* source = raw.ptr<int16_t>(y);
+    auto* destination = disparity.ptr<float>(y);
+    for (int x = 0; x < raw.cols; ++x) {
+      if (source[x] <= invalid || destination[x] <= 0.0f) {
+        destination[x] = std::numeric_limits<float>::quiet_NaN();
+      }
+    }
+  }
+  return disparity;
+}
+
+#if STEREO_RECON_ENABLE_TENSORRT
+
 static_assert(NV_TENSORRT_MAJOR == 10 || NV_TENSORRT_MAJOR == 11,
               "The TensorRT stereo backend supports TensorRT 10.x and 11.x");
 namespace {
@@ -487,7 +784,7 @@ class TensorRtStereoRuntime {
   std::mutex inference_mutex_;
 };
 
-class IgevMatcher::Impl : public TensorRtStereoRuntime {
+class IgevStereoMatch::Impl : public TensorRtStereoRuntime {
  public:
   explicit Impl(const IgevParameters& p) : TensorRtStereoRuntime(p) {}
 };
@@ -507,29 +804,92 @@ IgevParameters MakeS2m2RuntimeParameters(const S2m2Parameters& p) {
 }
 }  // namespace
 
-class S2m2Matcher::Impl : public TensorRtStereoRuntime {
+class S2m2Match::Impl : public TensorRtStereoRuntime {
  public:
   explicit Impl(const S2m2Parameters& p)
       : TensorRtStereoRuntime(MakeS2m2RuntimeParameters(p), p, true) {}
 };
 
-IgevMatcher::IgevMatcher(const IgevParameters& parameters)
+IgevStereoMatch::IgevStereoMatch(const IgevParameters& parameters)
     : impl_(std::make_unique<Impl>(parameters)) {}
-IgevMatcher::~IgevMatcher() = default;
-cv::Mat IgevMatcher::Compute(const cv::Mat& left, const cv::Mat& right) {
+IgevStereoMatch::~IgevStereoMatch() = default;
+cv::Mat IgevStereoMatch::ComputeImpl(const cv::Mat& left,
+                                     const cv::Mat& right) {
   return impl_->Compute(left, right);
 }
-void IgevMatcher::ValidateInputSize(cv::Size size) const {
+void IgevStereoMatch::ValidateInputSizeImpl(cv::Size size) const {
   impl_->ValidateInputSize(size);
 }
 
-S2m2Matcher::S2m2Matcher(const S2m2Parameters& parameters)
+S2m2Match::S2m2Match(const S2m2Parameters& parameters)
     : impl_(std::make_unique<Impl>(parameters)) {}
-S2m2Matcher::~S2m2Matcher() = default;
-cv::Mat S2m2Matcher::Compute(const cv::Mat& left, const cv::Mat& right) {
+S2m2Match::~S2m2Match() = default;
+cv::Mat S2m2Match::ComputeImpl(const cv::Mat& left, const cv::Mat& right) {
   return impl_->Compute(left, right);
 }
-void S2m2Matcher::ValidateInputSize(cv::Size size) const {
+void S2m2Match::ValidateInputSizeImpl(cv::Size size) const {
   impl_->ValidateInputSize(size);
 }
+
+#else
+
+class IgevStereoMatch::Impl {};
+class S2m2Match::Impl {};
+namespace {
+[[noreturn]] void ThrowUnavailable() {
+  throw std::runtime_error(
+      "TensorRT stereo backends was not built. Rebuild with "
+      "-DSTEREO_RECON_ENABLE_TENSORRT=ON and specify TensorRT_ROOT/CUDA_ROOT");
+}
+}  // namespace
+IgevStereoMatch::IgevStereoMatch(const IgevParameters&) { ThrowUnavailable(); }
+void IgevStereoMatch::ValidateInputSizeImpl(cv::Size) const {
+  ThrowUnavailable();
+}
+IgevStereoMatch::~IgevStereoMatch() = default;
+cv::Mat IgevStereoMatch::ComputeImpl(const cv::Mat&, const cv::Mat&) {
+  ThrowUnavailable();
+}
+S2m2Match::S2m2Match(const S2m2Parameters&) { ThrowUnavailable(); }
+S2m2Match::~S2m2Match() = default;
+cv::Mat S2m2Match::ComputeImpl(const cv::Mat&, const cv::Mat&) {
+  ThrowUnavailable();
+}
+void S2m2Match::ValidateInputSizeImpl(cv::Size) const { ThrowUnavailable(); }
+
+#endif
+
+StereoMatch::StereoMatch(const std::string& backend, const SgbmParameters& sgbm,
+                         const IgevParameters& igev,
+                         const S2m2Parameters& s2m2) {
+  if (backend == "sgbm") {
+    backend_ = std::make_unique<SgbmMatch>(sgbm);
+  } else if (backend == "igev" || backend == "igev-stereo") {
+    backend_ = std::make_unique<IgevStereoMatch>(igev);
+  } else if (backend == "s2m2") {
+    backend_ = std::make_unique<S2m2Match>(s2m2);
+  } else {
+    throw std::invalid_argument("Unsupported stereo backend '" + backend +
+                                "'; available backends: sgbm, igev, s2m2");
+  }
+}
+cv::Mat StereoMatch::Compute(const cv::Mat& left, const cv::Mat& right) {
+  return std::visit(
+      [&](auto& backend) { return backend->Compute(left, right); }, backend_);
+}
+std::string StereoMatch::name() const {
+  return std::visit([](const auto& backend) { return backend->name(); },
+                    backend_);
+}
+void StereoMatch::ValidateInputSize(cv::Size size) const {
+  std::visit([&](const auto& backend) { backend->ValidateInputSize(size); },
+             backend_);
+}
+std::unique_ptr<StereoMatch> CreateStereoMatch(const std::string& backend,
+                                               const SgbmParameters& sgbm,
+                                               const IgevParameters& igev,
+                                               const S2m2Parameters& s2m2) {
+  return std::make_unique<StereoMatch>(backend, sgbm, igev, s2m2);
+}
+
 }  // namespace stereo_recon

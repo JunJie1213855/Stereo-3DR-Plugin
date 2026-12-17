@@ -9,7 +9,7 @@
 #include <utility>
 #include <vector>
 
-#include "stereo_recon/stereo/submap_mapper.h"
+#include "SubmapMapper.h"
 
 namespace stereo_recon {
 namespace {
@@ -59,26 +59,27 @@ int Run(int argc, char** argv) {
     }
     if (i + 1 >= argc) throw std::invalid_argument("Missing value: " + option);
     const std::string value = argv[++i];
-    if (option == "--sequence")
+    if (option == "--sequence") {
       requested_sequence = std::stoull(value);
-    else if (option == "--params")
+    } else if (option == "--params") {
       continue;
-    else if (option == "--window-size") {
+    } else if (option == "--window-size") {
       parameters.ba.window_size = std::stoi(value);
       window_overridden = true;
-    } else if (option == "--max-plane-rms")
+    } else if (option == "--max-plane-rms") {
       parameters.ba.max_plane_rms = std::stod(value);
-    else if (option == "--disparity-sigma")
+    } else if (option == "--disparity-sigma") {
       parameters.ba.disparity_sigma = std::stod(value);
-    else if (option == "--voxel-size") {
+    } else if (option == "--voxel-size") {
       parameters.tsdf.voxel_size = std::stod(value);
       voxel_overridden = true;
-    } else if (option == "--solver-time")
+    } else if (option == "--solver-time") {
       parameters.ba.max_solver_time_sec = std::stod(value);
-    else if (option == "--max-frames")
+    } else if (option == "--max-frames") {
       max_frames = std::stoi(value);
-    else
+    } else {
       throw std::invalid_argument("Unknown option: " + option);
+    }
   }
   if (max_frames <= 0)
     throw std::invalid_argument("max-frames must be positive");

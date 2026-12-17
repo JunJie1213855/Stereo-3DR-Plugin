@@ -1,5 +1,5 @@
-#ifndef STEREO_RECON_STEREO_RECONSTRUCTION_H_
-#define STEREO_RECON_STEREO_RECONSTRUCTION_H_
+#ifndef STEREO_RECON_INCLUDE_RECONSTRUCTION_H_
+#define STEREO_RECON_INCLUDE_RECONSTRUCTION_H_
 
 #include <cstddef>
 #include <cstdint>
@@ -137,4 +137,4 @@ void SavePointCloud(const std::string& path,
 
 }  // namespace stereo_recon
 
-#endif  // STEREO_RECON_STEREO_RECONSTRUCTION_H_
+#endif  // STEREO_RECON_INCLUDE_RECONSTRUCTION_H_

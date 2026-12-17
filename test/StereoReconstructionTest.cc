@@ -6,16 +6,25 @@
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #include "Eigen/Geometry"
+#include "Reconstruction.h"
+#include "StereoMatch.h"
 #include "gtest/gtest.h"
 #include "opencv2/core/eigen.hpp"
 
-#include "stereo_recon/stereo/reconstruction.h"
-#include "stereo_recon/stereo/stereo_matcher.h"
-
 namespace stereo_recon {
+
+static_assert(std::is_base_of_v<StereoMatchBase<SgbmMatch>, SgbmMatch>);
+static_assert(
+    std::is_base_of_v<StereoMatchBase<IgevStereoMatch>, IgevStereoMatch>);
+static_assert(std::is_base_of_v<StereoMatchBase<S2m2Match>, S2m2Match>);
+static_assert(!std::is_polymorphic_v<SgbmMatch>);
+static_assert(!std::is_polymorphic_v<IgevStereoMatch>);
+static_assert(!std::is_polymorphic_v<S2m2Match>);
+static_assert(!std::is_polymorphic_v<StereoMatch>);
 namespace {
 CameraCalibration MakeTestCamera() {
   return {cv::Size(320, 240), cv::Matx33d(200, 0, 160, 0, 200, 120, 0, 0, 1),
@@ -28,17 +37,25 @@ Eigen::Isometry3d MakeTestBaseline() {
 }
 }  // namespace
 
-TEST(StereoMatcher, RecoversKnownShiftInPixelsThroughVirtualInterface) {
+TEST(StereoMatch, RecoversKnownShiftInPixelsThroughVirtualInterface) {
   SgbmParameters p;
   p.num_disparities = 64;
   p.speckle_window_size = 0;
-  auto matcher = CreateStereoMatcher("sgbm", p);
+  auto matcher = CreateStereoMatch("sgbm", p);
   cv::Mat left(160, 320, CV_8UC1), right;
   cv::RNG random(42);
   random.fill(left, cv::RNG::UNIFORM, 0, 256);
   right = cv::Mat::zeros(left.size(), left.type());
   left(cv::Rect(8, 0, 312, 160)).copyTo(right(cv::Rect(0, 0, 312, 160)));
   const auto disparity = matcher->Compute(left, right);
+  SgbmMatch concrete(p);
+  StereoMatchBase<SgbmMatch>& crtp = concrete;
+  const auto direct = crtp.Compute(left, right);
+  EXPECT_EQ("sgbm", crtp.name());
+  EXPECT_EQ("sgbm", matcher->name());
+  EXPECT_EQ(0, cv::countNonZero((direct != disparity) & (direct == direct) &
+                                (disparity == disparity)));
+
   ASSERT_EQ(disparity.type(), CV_32FC1);
   ASSERT_EQ(disparity.size(), left.size());
   int correct = 0, count = 0;
@@ -53,9 +70,9 @@ TEST(StereoMatcher, RecoversKnownShiftInPixelsThroughVirtualInterface) {
   EXPECT_GT(static_cast<double>(correct) / count, 0.95);
   EXPECT_TRUE(std::isnan(disparity.at<float>(80, 0)));
   EXPECT_THROW(matcher->Compute(left, cv::Mat()), std::invalid_argument);
-  EXPECT_THROW(CreateStereoMatcher("tensorrt", p), std::invalid_argument);
+  EXPECT_THROW(CreateStereoMatch("tensorrt", p), std::invalid_argument);
   p.num_disparities = 63;
-  EXPECT_THROW(SgbmMatcher{p}, std::invalid_argument);
+  EXPECT_THROW(SgbmMatch{p}, std::invalid_argument);
 }
 
 TEST(StereoGeometry, ProjectsMetricDepthAndRejectsInvalidCorrespondences) {

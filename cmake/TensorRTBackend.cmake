@@ -28,7 +28,7 @@ if(STEREO_RECON_ENABLE_TENSORRT)
     message(FATAL_ERROR "TensorRT stereo needs TensorRT 10.x/11.x headers, nvinfer/nvinfer_plugin and CUDA cudart. "
       "Set -DTensorRT_ROOT=<installation> -DCUDA_ROOT=<toolkit>, or disable STEREO_RECON_ENABLE_TENSORRT.")
   endif()
-  target_sources(stereo_recon_lib PRIVATE src/stereo/tensorrt_stereo_matcher.cpp)
+  target_compile_definitions(stereo_recon_lib PRIVATE STEREO_RECON_ENABLE_TENSORRT=1)
   target_include_directories(stereo_recon_lib PRIVATE
     ${STEREO_RECON_TENSORRT_INCLUDE} ${STEREO_RECON_CUDA_INCLUDE})
   target_link_libraries(stereo_recon_lib PRIVATE
@@ -40,5 +40,5 @@ if(STEREO_RECON_ENABLE_TENSORRT)
     INSTALL_RPATH "${stereo_recon_trt_library_dir}" "${stereo_recon_cuda_library_dir}")
   message(STATUS "TensorRT stereo backends enabled: ${STEREO_RECON_NVINFER}")
 else()
-  target_sources(stereo_recon_lib PRIVATE src/stereo/tensorrt_stereo_stub.cpp)
+  target_compile_definitions(stereo_recon_lib PRIVATE STEREO_RECON_ENABLE_TENSORRT=0)
 endif()

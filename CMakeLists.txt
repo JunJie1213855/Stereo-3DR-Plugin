@@ -18,17 +18,16 @@ find_package(message_filters REQUIRED)
 find_package(Eigen3 REQUIRED)
 find_package(OpenCV REQUIRED)
 find_package(Threads REQUIRED)
-find_package(Ceres 2.0 REQUIRED)
-find_package(yaml-cpp REQUIRED)
 
 add_library(stereo_recon_lib SHARED
+  src/FeatureInput.cc
+  src/FeatureGuidance.cc
   src/StereoMatch.cc
   src/RawCloudWriter.cc
   src/Reconstruction.cc
   src/TsdfMap.cc
-  src/PointCloudBa.cc
-  src/SubmapMapper.cc
 )
+ament_target_dependencies(stereo_recon_lib PUBLIC sensor_msgs)
 target_compile_features(stereo_recon_lib PUBLIC cxx_std_17)
 target_include_directories(stereo_recon_lib PUBLIC
   $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -36,7 +35,7 @@ target_include_directories(stereo_recon_lib PUBLIC
   ${OpenCV_INCLUDE_DIRS}
 )
 target_link_libraries(stereo_recon_lib PUBLIC Eigen3::Eigen ${OpenCV_LIBS}
-  PRIVATE Ceres::ceres yaml-cpp)
+)
 
 add_executable(stereo_reconstruction_node src/StereoReconstructionNode.cc)
 ament_target_dependencies(stereo_reconstruction_node
@@ -45,10 +44,8 @@ ament_target_dependencies(stereo_reconstruction_node
 target_link_libraries(stereo_reconstruction_node stereo_recon_lib Threads::Threads)
 include(cmake/TensorRTBackend.cmake)
 
-add_executable(stereo_ba_offline src/StereoBaOffline.cc)
-target_link_libraries(stereo_ba_offline stereo_recon_lib)
 
-install(TARGETS stereo_recon_lib stereo_reconstruction_node stereo_ba_offline
+install(TARGETS stereo_recon_lib stereo_reconstruction_node
   EXPORT stereo_reconTargets
   ARCHIVE DESTINATION lib
   LIBRARY DESTINATION lib
@@ -65,6 +62,7 @@ if(BUILD_TESTING)
     ament_add_gtest(test_${test_name} test/${test_file})
     target_link_libraries(test_${test_name} stereo_recon_lib)
   endfunction()
+  add_stereo_test(feature_guidance FeatureGuidanceTest.cc)
   add_stereo_test(raw_cloud_writer RawCloudWriterTest.cc)
   add_stereo_test(stereo_reconstruction StereoReconstructionTest.cc)
   add_stereo_test(igev_processing IgevProcessingTest.cc)
@@ -77,5 +75,5 @@ if(BUILD_TESTING)
 endif()
 
 ament_export_targets(stereo_reconTargets HAS_LIBRARY_TARGET)
-ament_export_dependencies(Eigen3 OpenCV)
+ament_export_dependencies(Eigen3 OpenCV sensor_msgs)
 ament_package()

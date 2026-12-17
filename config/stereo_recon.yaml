@@ -1,0 +1,170 @@
+# T_a_b maps b -> a; all 4x4 transforms are row-major, translation in metres.
+stereo_reconstruction:
+  ros__parameters:
+    use_sim_time: true
+    input:
+      left_topic: /cam0/image_raw
+      right_topic: /cam1/image_raw
+      pose_topic: /vio/odometry
+      pose_reference: imu
+      pose_child_frame: imu
+      ready_topic: ''
+      stereo_queue_size: 20
+      max_pending_frames: 4
+      pose_cache_size: 400
+      pose_tolerance_sec: 1.0e-06
+      pose_wait_sec: 2.0
+      feature_topic: /vio/features
+    frames:
+      world: map
+      imu: imu
+      left_rectified: cam0_rect_optical_frame
+      right_rectified: cam1_rect_optical_frame
+    camera:
+      rectification_alpha: 0.0
+      left:
+        model: pinhole
+        resolution:
+        - 752
+        - 480
+        intrinsics:
+        - 458.654
+        - 457.296
+        - 367.215
+        - 248.375
+        distortion_model: radtan
+        distortion_coeffs:
+        - -0.28340811
+        - 0.07395907
+        - 0.00019359
+        - 1.76187114e-05
+      right:
+        model: pinhole
+        resolution:
+        - 752
+        - 480
+        intrinsics:
+        - 457.587
+        - 456.134
+        - 379.999
+        - 255.238
+        distortion_model: radtan
+        distortion_coeffs:
+        - -0.28368365
+        - 0.07451284
+        - -0.00010473
+        - -3.555907e-05
+    extrinsics:
+      T_right_left:
+      - 0.999997256477881
+      - 0.002312067192424
+      - 0.000376008102415
+      - -0.110073808127187
+      - -0.002317135723281
+      - 0.999898048506644
+      - 0.014089835846648
+      - 0.000399121547014
+      - -0.000343393120525
+      - -0.014090668452714
+      - 0.999900662637729
+      - -0.000853702503357
+      - 0.0
+      - 0.0
+      - 0.0
+      - 1.0
+      T_imu_left:
+      - 0.014865542981799769
+      - -0.9998809296980005
+      - 0.0041402967942200195
+      - -0.021640145497499555
+      - 0.9995572490080002
+      - 0.014967213324699734
+      - 0.02571552994799973
+      - -0.06467698676799992
+      - -0.0257744366974
+      - 0.0037561883579699724
+      - 0.9996607271780004
+      - 0.00981073058949048
+      - 0.0
+      - 0.0
+      - 0.0
+      - 1.0
+    stereo:
+      backend: sgbm
+      opencv_threads: 2
+      sgbm:
+        min_disparity: 0
+        num_disparities: 128
+        block_size: 5
+        uniqueness_ratio: 10
+        speckle_window_size: 100
+        speckle_range: 2
+        disp12_max_diff: 1
+        pre_filter_cap: 31
+      igev:
+        engine_path: ''
+        left_input_name: left
+        right_input_name: right
+        output_name: disparity
+        input_width: 0
+        input_height: 0
+        padding_multiple: 32
+        padding_mode: right_bottom
+        device_id: 0
+      s2m2:
+        engine_path: ''
+        left_input_name: input_left
+        right_input_name: input_right
+        output_name: output_disp
+        visibility_output_name: output_occ
+        confidence_output_name: output_conf
+        input_width: 0
+        input_height: 0
+        device_id: 0
+        min_confidence: 0.1
+        min_visibility: 0.5
+    depth:
+      min: 0.3
+      max: 10.0
+    tsdf:
+      truncation_distance: 0.15
+      max_weight: 100.0
+      min_weight: 1.0
+      integration_stride: 2
+      voxel_size: 0.05
+      max_voxels: 500000
+      keyframe_translation: 0.1
+      keyframe_rotation_deg: 5.0
+    features:
+      enabled: false
+      message_type: point_cloud
+      mode: rectified_uv_depth
+      frame_id: cam0_rect_optical_frame
+      tolerance_sec: 0.001
+      wait_sec: 0.02
+      required: false
+      cache_size: 100
+      max_points: 5000
+      radius: 3
+      strength: 0.5
+      min_confidence: 0.8
+      max_residual: 3.0
+      max_correction: 2.0
+      edge_threshold: 1.0
+      color_sigma: 20.0
+      fill_invalid: false
+      channels:
+        u: u
+        v: v
+        depth: depth
+        disparity: disparity
+        confidence: confidence
+    output:
+      publish_images: true
+      publish_clouds: false
+      map_publish_period_sec: 0.5
+      pixel_stride: 2
+      export_cloud: false
+      cloud_voxel_size: 0.05
+      cloud_path: /tmp/stereo_world.ply
+      map_path: /tmp/stereo_surface.ply

@@ -32,6 +32,8 @@ class StereoRectifier {
                   const Eigen::Isometry3d& t_body_left, double alpha);
   void Rectify(const cv::Mat& left, const cv::Mat& right, cv::Mat& left_rect,
                cv::Mat& right_rect) const;
+  Eigen::Vector3d RectifyLeftPoint(const Eigen::Vector3d& point) const;
+  Eigen::Vector3d UnprojectLeftPixel(double u, double v, double depth) const;
   cv::Size size() const { return size_; }
   const cv::Matx44d& reprojection_matrix() const {
     return reprojection_matrix_;
@@ -48,6 +50,8 @@ class StereoRectifier {
   }
 
  private:
+  CameraCalibration left_calibration_;
+  Eigen::Matrix3d left_rect_rotation_;
   cv::Size size_;
   cv::Mat left_map_x_, left_map_y_, right_map_x_, right_map_y_;
   cv::Mat left_mask_, right_mask_;

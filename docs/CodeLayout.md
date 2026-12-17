@@ -1,26 +1,21 @@
-# 双目重建代码布局
+# 独立重建包代码布局
 
-生产头文件直接放在 include/，实现放在 src/，分别使用 .h 和 .cc。
-文件和类型采用 UpperCamelCase；遵循 Google C++ 的函数 UpperCamelCase、
-变量/参数 snake_case、类成员 trailing underscore，访问器可用 snake_case。
-文件名 UpperCamelCase 是本项目按用户要求采用的命名约定。
-.clang-format 继承 Google，80 列、两空格缩进。
+生产头文件平铺在 include/，实现平铺在 src/，使用 UpperCamelCase 和 .h/.cc。
+遵循 Google C++ 命名与格式：两空格、80 列、snake_case 变量及尾随下划线成员。
 
-- StereoMatch.h/.cc：SGBM、S2M2、IGEV-Stereo，含预处理、TensorRT 和 CPU-only fallback。
-- Reconstruction.h/.cc：校正、反投影、位姿缓存、关键帧和体素地图。
-- TsdfMap.h/.cc：TSDF 表面融合。
-- PointCloudBa.h/.cc：点云 BA。
-- SubmapMapper.h/.cc：子图、归档和地图快照。
-- RawCloudWriter.h/.cc：世界系点云导出与 0.05m 可配置全局体素滤波。
-- StereoReconstructionNode.cc：ROS 接口、线程和重建流程。
-- StereoBaOffline.cc：离线优化入口。
+- StereoMatch.h/.cc：SGBM、IGEV-Stereo、S2M2；CRTP + variant，含 TensorRT 与预/后处理。
+- FeatureInput.h/.cc：PointCloud/PointCloud2 特征读取，显式通道协议与消息布局验证。
+- FeatureGuidance.h/.cc：可信稀疏视差锚点的局部边缘保持修正。
+- Reconstruction.h/.cc：针孔/鱼眼校正、反投影、位姿缓存、通用几何工具。
+- TsdfMap.h/.cc：外部位姿给定的 TSDF 融合与表面提取。
+- RawCloudWriter.h/.cc：独立逐帧世界点导出、可选全局体素滤波。
+- StereoReconstructionNode.cc：配置、ROS 接口、有界缓存与工作线程。
 
-StereoMatchBase<Derived> 通过 CRTP 调用具体后端的私有 Impl 钩子。
-三个后端均无虚函数；不要通过 CRTP 基类指针持有或删除对象。
-StereoMatch 用 std::variant 持有三种具体后端的 unique_ptr，
-std::visit 把启动参数选择分派到对应 CRTP 接口。此处保留运行时算法选择，
-并不是把运行时参数伪装成编译期常量。TensorRT 的 ILogger override 是 SDK 要求。
+无 PointCloudBa、SubmapMapper、StereoBaOffline 或 Ceres 依赖。
+节点不订阅原始 IMU 做积分；位姿来自外部 Odometry。
+launch/stereo_recon.launch.py 仅读取本包的 config_file，不读取 VIO 内部参数。
+所有相机、话题、外参、匹配与 TSDF 参数集中在一份 ROS 参数 YAML。
 
-外部使用 #include "StereoMatch.h"，创建 StereoMatch 或 CreateStereoMatch。
-backend 接受 sgbm、s2m2、igev，以及别名 igev-stereo。
-ROS 参数、可执行文件名、话题和服务名称保持原约定。
+流程：图像同步→等待采集时刻位姿→校正→匹配→可选特征约束→反投影→
+世界点导出→关键帧 TSDF 融合→按配置发布与保存。
+特征约束在所有深度/点云输出之前执行。

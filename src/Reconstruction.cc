@@ -63,7 +63,7 @@ StereoRectifier::StereoRectifier(const CameraCalibration& left,
                                  const Eigen::Isometry3d& t_right_left,
                                  const Eigen::Isometry3d& t_body_left,
                                  double alpha)
-    : size_(left.size) {
+    : left_calibration_(left), size_(left.size) {
   ValidateCamera(left);
   ValidateCamera(right);
   if (left.size != right.size ||
@@ -116,6 +116,7 @@ StereoRectifier::StereoRectifier(const CameraCalibration& left,
         "Stereo matcher needs horizontal stereo with right camera to the "
         "right");
   }
+  cv::cv2eigen(left_rect_rotation, left_rect_rotation_);
   reprojection_matrix_ = reprojection_matrix;
   left_projection_ = left_projection;
   right_projection_ = right_projection;
@@ -135,6 +136,24 @@ StereoRectifier::StereoRectifier(const CameraCalibration& left,
             cv::INTER_LINEAR, cv::BORDER_CONSTANT, cv::Scalar(0));
   left_mask_ = left_valid >= 0.999f;
   right_mask_ = right_valid >= 0.999f;
+}
+
+Eigen::Vector3d StereoRectifier::RectifyLeftPoint(
+    const Eigen::Vector3d& point) const {
+  return left_rect_rotation_ * point;
+}
+Eigen::Vector3d StereoRectifier::UnprojectLeftPixel(double u, double v,
+                                                    double depth) const {
+  std::vector<cv::Point2d> source{{u, v}}, normalized;
+  if (left_calibration_.distortion_model == "equidistant")
+    cv::fisheye::undistortPoints(source, normalized,
+                                 left_calibration_.intrinsics,
+                                 left_calibration_.distortion);
+  else
+    cv::undistortPoints(source, normalized, left_calibration_.intrinsics,
+                        left_calibration_.distortion);
+  return RectifyLeftPoint(
+      Eigen::Vector3d(normalized[0].x * depth, normalized[0].y * depth, depth));
 }
 
 void StereoRectifier::Rectify(const cv::Mat& left, const cv::Mat& right,

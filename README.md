@@ -1,6 +1,6 @@
 # stereo_recon
 
-stereo_recon 是一个独立的 ROS 2 双目稠密重建模块。它接收同步的左右相机图像、对应采集时刻的前端 VIO 位姿，以及可选的特征点深度或三维观测；内部完成针孔/鱼眼图像校正、双目匹配（SGBM、IGEV-Stereo 或 S2M2）、特征约束下的局部视差修正、深度反投影和世界坐标系 TSDF 融合；输出视差图、深度图、当前帧点云及融合表面点云，并支持将多帧世界点云保存为文件。话题、标定、外参、后端及融合参数均通过独立 YAML 配置。模块使用外部位姿，不执行 VIO 状态估计或 BA。
+stereo_recon 是一个独立的 ROS 2 双目稠密重建模块。它接收同步的左右相机图像、对应采集时刻的前端 VIO 位姿，以及可选的特征点深度或三维观测；内部完成针孔/鱼眼图像校正、双目匹配（SGBM、IGEV-Stereo 或 S2M2）、特征约束下的局部视差修正、深度反投影和世界坐标系 TSDF 融合；输出视差图、深度图、当前帧点云、融合表面点云及彩色三角网格，并支持将多帧世界点云保存为文件。话题、标定、外参、后端及融合参数均通过独立 YAML 配置。模块使用外部位姿，不执行 VIO 状态估计或 BA。
 
 示例 demo，采用 AirSLAM + 本项目的运行可视化：
 
@@ -156,6 +156,7 @@ TSDF 在外部位姿给定的世界系中融合，不修正位姿，不产生 st
 容量耗尽后仍更新已有体素，新体素会被跳过并给出日志。
 
 ~~~bash
+ros2 service call /stereo/save_mesh std_srvs/srv/Trigger '{}'
 ros2 service call /stereo/save_map std_srvs/srv/Trigger '{}'
 ros2 service call /stereo/save_raw_cloud std_srvs/srv/Trigger '{}'
 ros2 service call /stereo/clear_map std_srvs/srv/Trigger '{}'
@@ -170,7 +171,7 @@ ros2 service call /stereo/clear_map std_srvs/srv/Trigger '{}'
 
 默认关闭点云发布，文件导出可独立工作。输出仍保留 /stereo/disparity、
 /stereo/depth、/stereo/points、/stereo/points_world、/stereo/map；
-新增 /stereo/status。优化轨迹、BA 状态和 save_trajectory 已移除。
+新增 /stereo/status；/stereo/mesh 发布 TSDF 三角网格。优化轨迹、BA 状态和 save_trajectory 已移除。
 
 ## AirSLAM + EuRoC
 
@@ -223,3 +224,15 @@ ctest --test-dir /home/ros/rosws/airslam_recon_ws/build/stereo_recon --output-on
 四个 GPU 接口测试需设置 STEREO_RECON_TRT_SMOKE_DIR 指向测试 engine，否则会跳过。
 代码保持扁平 include/*.h 和 src/*.cc、UpperCamelCase 文件名与 Google C++ 格式。
 模块说明见 [CodeLayout.md](docs/CodeLayout.md)。
+
+## TSDF 网格显示和导出
+
+默认 output.publish_mesh: true，以 2 秒周期按需提取并发布 /stereo/mesh
+（Marker / TRIANGLE_LIST），与 output.publish_clouds 独立。
+RViz 默认显示 TSDF Surface Mesh，稠密/稀疏点线叠加可手工开启。
+网格从 TSDF 提取，共享彩色顶点与索引三角面；不对未知区域封口。
+
+output.mesh_path 指定带面片的 PLY 路径，调用 /stereo/save_mesh 保存。
+/stereo/save_map 仍保存表面点云，不会因开启网格而改变含义。
+独立 YAML 中配置即可；联合 launch 另提供 publish_mesh 和 save_mesh_path 覆盖。
+详细步骤见 [TsdfMesh.md](docs/TsdfMesh.md)。

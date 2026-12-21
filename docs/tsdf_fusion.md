@@ -12,7 +12,7 @@ TsdfMap 使用给定世界位姿进行稀疏 projective optical-Z TSDF 融合，
 关键帧阈值控制融合频率。integration_stride 控制分配射线密度；
 体素融合从有效深度图取样，不受 output.pixel_stride 影响。
 达到 max_voxels 后只更新已有体素并报告容量限制。
-模型不包含位姿优化、BA 或三角网格生成。
+模型不包含位姿优化或 BA；支持三角网格提取，见 [TsdfMesh.md](TsdfMesh.md)。
 
 /stereo/save_map（std_srvs/srv/Trigger）保存到 output.map_path，
 支持 ASCII PCD/PLY；父目录需存在，可运行时设置该参数。

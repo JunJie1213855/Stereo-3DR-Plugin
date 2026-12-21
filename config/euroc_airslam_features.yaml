@@ -1,4 +1,4 @@
-# AirSLAM sparse world map as optional projected depth constraints.
+# T_a_b maps b -> a; transforms row-major, translation in metres.
 stereo_reconstruction:
   ros__parameters:
     camera:
@@ -141,6 +141,9 @@ stereo_reconstruction:
       pixel_stride: 2
       publish_clouds: false
       publish_images: true
+      publish_mesh: true
+      mesh_publish_period_sec: 2.0
+      mesh_path: /tmp/stereo_mesh.ply
     stereo:
       backend: s2m2
       igev:

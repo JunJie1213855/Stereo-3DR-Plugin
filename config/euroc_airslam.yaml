@@ -1,4 +1,4 @@
-# T_a_b maps b -> a; all 4x4 transforms are row-major, translation in metres.
+# T_a_b maps b -> a; transforms row-major, translation in metres.
 stereo_reconstruction:
   ros__parameters:
     camera:
@@ -134,13 +134,16 @@ stereo_reconstruction:
       feature_topic: /vio/features
     output:
       cloud_path: /tmp/stereo_world.ply
-      cloud_voxel_size: 0.05
+      cloud_voxel_size: 0.01
       export_cloud: false
       map_path: /tmp/stereo_surface.ply
       map_publish_period_sec: 0.5
       pixel_stride: 2
       publish_clouds: false
       publish_images: true
+      publish_mesh: true
+      mesh_publish_period_sec: 2.0
+      mesh_path: /tmp/stereo_mesh.ply
     stereo:
       backend: s2m2
       igev:
@@ -179,9 +182,9 @@ stereo_reconstruction:
       integration_stride: 2
       keyframe_rotation_deg: 5.0
       keyframe_translation: 0.1
-      max_voxels: 500000
+      max_voxels: 50000000
       max_weight: 100.0
       min_weight: 1.0
       truncation_distance: 0.15
-      voxel_size: 0.05
+      voxel_size: 0.01
     use_sim_time: true

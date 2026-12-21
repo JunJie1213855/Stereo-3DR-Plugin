@@ -4,7 +4,10 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <stdexcept>
+
+#include "Eigen/LU"
 
 namespace stereo_recon {
 namespace {
@@ -248,6 +251,117 @@ std::vector<ColorPoint> TsdfMap::points() const {
     }
   }
   return result;
+}
+
+SurfaceMesh TsdfMap::ExtractMesh() const {
+  SurfaceMesh mesh;
+  using EdgeKey = std::array<int64_t, 6>;
+  std::map<EdgeKey, uint32_t> crossings;
+  // Binary corner order x+2*y+4*z. The 0--7 body diagonal and these six
+  // tetrahedra induce matching diagonals on neighbouring cell faces.
+  constexpr int kTetrahedra[6][4] = {{0, 1, 3, 7}, {0, 3, 2, 7}, {0, 2, 6, 7},
+                                     {0, 6, 4, 7}, {0, 4, 5, 7}, {0, 5, 1, 7}};
+  constexpr int kEdges[6][2] = {{0, 1}, {0, 2}, {0, 3}, {1, 2}, {1, 3}, {2, 3}};
+  for (const auto& entry : voxels_) {
+    const auto& origin = entry.first;
+    std::array<Key, 8> keys;
+    std::array<const Voxel*, 8> values{};
+    std::array<Eigen::Vector3d, 8> positions;
+    bool complete = true, negative = false, positive = false;
+    for (int i = 0; i < 8; ++i) {
+      keys[i] = {origin.x + (i & 1), origin.y + ((i >> 1) & 1),
+                 origin.z + ((i >> 2) & 1)};
+      const auto it = voxels_.find(keys[i]);
+      if (it == voxels_.end() ||
+          it->second.sdf.weight < parameters_.min_weight) {
+        complete = false;
+        break;
+      }
+      values[i] = &it->second;
+      positions[i] = Center(keys[i]);
+      negative |= values[i]->sdf.distance < 0;
+      positive |= values[i]->sdf.distance >= 0;
+    }
+    if (!complete || !negative || !positive) continue;
+    auto vertex = [&](int a, int b) -> uint32_t {
+      const double da = values[a]->sdf.distance, db = values[b]->sdf.distance;
+      double t = std::clamp(da / (da - db), 0.0, 1.0);
+      Key first = keys[a], second = keys[b];
+      // Exact zero crossings shared by different edges use one grid vertex.
+      if (t <= 1e-12) {
+        second = first;
+        t = 0;
+      } else if (t >= 1 - 1e-12) {
+        first = second;
+        t = 1;
+      }
+      auto coords = [](const Key& k) {
+        return std::array<int64_t, 3>{k.x, k.y, k.z};
+      };
+      if (coords(second) < coords(first)) std::swap(first, second);
+      const EdgeKey key{first.x,  first.y,  first.z,
+                        second.x, second.y, second.z};
+      const auto found = crossings.find(key);
+      if (found != crossings.end()) return found->second;
+      if (mesh.vertices.size() >= std::numeric_limits<uint32_t>::max())
+        throw std::overflow_error("Mesh exceeds uint32 vertex indexing");
+      Eigen::Vector3f color = (1 - static_cast<float>(t)) * values[a]->color +
+                              static_cast<float>(t) * values[b]->color;
+      if (values[a]->color_weight == 0) color = values[b]->color;
+      if (values[b]->color_weight == 0) color = values[a]->color;
+      const auto id = static_cast<uint32_t>(mesh.vertices.size());
+      mesh.vertices.push_back(MakeSurfacePoint(
+          positions[a] + t * (positions[b] - positions[a]), color));
+      crossings.emplace(key, id);
+      return id;
+    };
+    for (const auto& tetra : kTetrahedra) {
+      std::vector<uint32_t> polygon;
+      for (const auto& edge : kEdges) {
+        const int a = tetra[edge[0]], b = tetra[edge[1]];
+        if ((values[a]->sdf.distance < 0) == (values[b]->sdf.distance < 0))
+          continue;
+        const auto id = vertex(a, b);
+        if (std::find(polygon.begin(), polygon.end(), id) == polygon.end())
+          polygon.push_back(id);
+      }
+      if (polygon.size() < 3) continue;
+      Eigen::Matrix3d directions;
+      Eigen::Vector3d differences;
+      for (int i = 0; i < 3; ++i) {
+        directions.row(i) =
+            (positions[tetra[i + 1]] - positions[tetra[0]]).transpose();
+        differences[i] =
+            values[tetra[i + 1]]->sdf.distance - values[tetra[0]]->sdf.distance;
+      }
+      const Eigen::Vector3d gradient =
+          directions.partialPivLu().solve(differences);
+      if (gradient.squaredNorm() < 1e-24) continue;
+      const Eigen::Vector3d normal = gradient.normalized();
+      Eigen::Vector3d center = Eigen::Vector3d::Zero();
+      for (auto id : polygon) center += mesh.vertices[id].position;
+      center /= static_cast<double>(polygon.size());
+      const Eigen::Vector3d axis = normal.unitOrthogonal(),
+                            second = normal.cross(axis);
+      std::sort(polygon.begin(), polygon.end(), [&](auto a, auto b) {
+        const Eigen::Vector3d da = mesh.vertices[a].position - center,
+                              db = mesh.vertices[b].position - center;
+        return std::atan2(da.dot(second), da.dot(axis)) <
+               std::atan2(db.dot(second), db.dot(axis));
+      });
+      for (size_t i = 1; i + 1 < polygon.size(); ++i) {
+        std::array<uint32_t, 3> face{polygon[0], polygon[i], polygon[i + 1]};
+        const Eigen::Vector3d cross =
+            (mesh.vertices[face[1]].position - mesh.vertices[face[0]].position)
+                .cross(mesh.vertices[face[2]].position -
+                       mesh.vertices[face[0]].position);
+        if (cross.squaredNorm() <= 1e-24) continue;
+        if (cross.dot(normal) < 0) std::swap(face[1], face[2]);
+        mesh.triangles.push_back(face);
+      }
+    }
+  }
+  return mesh;
 }
 
 }  // namespace stereo_recon

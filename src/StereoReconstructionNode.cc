@@ -26,6 +26,7 @@
 #include "RawCloudWriter.h"
 #include "Reconstruction.h"
 #include "StereoMatch.h"
+#include "SurfaceMesh.h"
 #include "TsdfMap.h"
 #include "cv_bridge/cv_bridge.h"
 #include "geometry_msgs/msg/pose_stamped.hpp"
@@ -44,6 +45,7 @@
 #include "std_msgs/msg/string.hpp"
 #include "std_srvs/srv/trigger.hpp"
 #include "tf2_ros/static_transform_broadcaster.h"
+#include "visualization_msgs/msg/marker.hpp"
 
 namespace stereo_recon {
 using Image = sensor_msgs::msg::Image;
@@ -296,6 +298,13 @@ class StereoReconstructionNode final : public rclcpp::Node {
   // 配置只在启动时读取；地图保存路径除外，它可由服务调用时动态读取。
   void LoadParameters() {
     publish_clouds_ = declare_parameter<bool>("output.publish_clouds", false);
+    publish_mesh_ = declare_parameter<bool>("output.publish_mesh", true);
+    mesh_publish_period_ =
+        declare_parameter<double>("output.mesh_publish_period_sec", 2.0);
+    if (!std::isfinite(mesh_publish_period_) || mesh_publish_period_ <= 0)
+      throw std::invalid_argument(
+          "output.mesh_publish_period_sec must be positive");
+    declare_parameter<std::string>("output.mesh_path", "/tmp/stereo_mesh.ply");
     publish_images_ = declare_parameter<bool>("output.publish_images", true);
     ready_topic_ = declare_parameter<std::string>("input.ready_topic", "");
     input_ready_ = ready_topic_.empty();
@@ -538,6 +547,8 @@ class StereoReconstructionNode final : public rclcpp::Node {
         "stereo/points_world", image_qos);
     map_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
         "stereo/map", rclcpp::QoS(1).reliable().transient_local());
+    mesh_pub_ = create_publisher<visualization_msgs::msg::Marker>(
+        "stereo/mesh", rclcpp::QoS(1).reliable().transient_local());
     static_tf_ = std::make_unique<tf2_ros::StaticTransformBroadcaster>(this);
     static_tf_->sendTransform(std::vector<geometry_msgs::msg::TransformStamped>{
         MakeCameraTransform(left_frame_,
@@ -629,6 +640,37 @@ class StereoReconstructionNode final : public rclcpp::Node {
           }
         },
         rmw_qos_profile_services_default, service_group_);
+    mesh_service_ = create_service<Trigger>(
+        "stereo/save_mesh",
+        [this](const std::shared_ptr<Trigger::Request>,
+               std::shared_ptr<Trigger::Response> response) {
+          try {
+            const auto snapshot = GetMeshSnapshot();
+            const auto& mesh = snapshot.mesh;
+            if (mesh->triangles.empty()) {
+              response->success = false;
+              response->message =
+                  "No observed TSDF triangles; no file was written";
+              return;
+            }
+            const auto path = get_parameter("output.mesh_path").as_string();
+            SaveSurfaceMesh(path, *mesh);
+            response->success = true;
+            response->message =
+                "Saved " + std::to_string(mesh->vertices.size()) +
+                " vertices, " + std::to_string(mesh->triangles.size()) +
+                " triangles to " + path;
+          } catch (const std::exception& error) {
+            response->success = false;
+            response->message = error.what();
+          }
+        },
+        rmw_qos_profile_services_default, service_group_);
+    mesh_group_ =
+        create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    mesh_timer_ = create_wall_timer(
+        std::chrono::duration<double>(mesh_publish_period_),
+        std::bind(&StereoReconstructionNode::PublishMesh, this), mesh_group_);
     map_stamp_ = now();
     map_timer_ = create_wall_timer(
         std::chrono::duration<double>(map_publish_period_sec_),
@@ -711,6 +753,15 @@ class StereoReconstructionNode final : public rclcpp::Node {
       keyframes_->Clear();
       map_stamp_ = now();
       map_dirty_ = true;
+      mesh_dirty_ = mesh_publish_dirty_ = true;
+      ++mesh_revision_;
+      cached_mesh_.reset();
+      visualization_msgs::msg::Marker clear;
+      clear.header.frame_id = fixed_frame_;
+      clear.ns = "tsdf_surface";
+      clear.id = 0;
+      clear.action = visualization_msgs::msg::Marker::DELETE;
+      mesh_pub_->publish(clear);
     }
     condition_.notify_all();
   }
@@ -1009,6 +1060,8 @@ class StereoReconstructionNode final : public rclcpp::Node {
         keyframes_->Accept(*pose);
         map_stamp_ = rclcpp::Time(job.left->header.stamp);
         map_dirty_ = true;
+        mesh_dirty_ = mesh_publish_dirty_ = true;
+        ++mesh_revision_;
         ++fused_;
         if (capacity_reached) {
           RCLCPP_WARN_THROTTLE(get_logger(), *get_clock(), 5000,
@@ -1034,6 +1087,83 @@ class StereoReconstructionNode final : public rclcpp::Node {
   // centres.
   std::vector<ColorPoint> MapPointsLocked() const {
     return tsdf_map_ ? tsdf_map_->points() : map_->points();
+  }
+
+  struct MeshSnapshot {
+    std::shared_ptr<const SurfaceMesh> mesh;
+    std_msgs::msg::Header header;
+    uint64_t generation, revision;
+  };
+
+  MeshSnapshot GetMeshSnapshot() {
+    MeshSnapshot result;
+    std::optional<TsdfMap> volume;
+    {
+      std::lock_guard<std::mutex> lock(map_mutex_);
+      result.header.frame_id = fixed_frame_;
+      result.header.stamp = map_stamp_;
+      result.generation = generation_.load();
+      result.revision = mesh_revision_;
+      if (cached_mesh_ && !mesh_dirty_) {
+        result.mesh = cached_mesh_;
+        return result;
+      }
+      // Copy only the TSDF state under lock; polygonization does not block
+      // fusion or input callbacks. Export/publication owns this immutable view.
+      volume.emplace(*tsdf_map_);
+    }
+    result.mesh = std::make_shared<const SurfaceMesh>(volume->ExtractMesh());
+    {
+      std::lock_guard<std::mutex> lock(map_mutex_);
+      if (result.revision == mesh_revision_ &&
+          result.generation == generation_) {
+        cached_mesh_ = result.mesh;
+        mesh_dirty_ = false;
+      }
+    }
+    return result;
+  }
+
+  void PublishMesh() {
+    if (!publish_mesh_ || mesh_pub_->get_subscription_count() == 0) return;
+    {
+      std::lock_guard<std::mutex> lock(map_mutex_);
+      if (!mesh_publish_dirty_) return;
+    }
+    const auto snapshot = GetMeshSnapshot();
+    const auto& mesh = snapshot.mesh;
+    visualization_msgs::msg::Marker marker;
+    marker.header = snapshot.header;
+    marker.ns = "tsdf_surface";
+    marker.id = 0;
+    marker.type = visualization_msgs::msg::Marker::TRIANGLE_LIST;
+    marker.action = mesh->triangles.empty()
+                        ? visualization_msgs::msg::Marker::DELETE
+                        : visualization_msgs::msg::Marker::ADD;
+    marker.pose.orientation.w = 1;
+    marker.scale.x = marker.scale.y = marker.scale.z = 1;
+    marker.color.r = marker.color.g = marker.color.b = marker.color.a = 1;
+    marker.points.reserve(mesh->triangles.size() * 3);
+    marker.colors.reserve(mesh->triangles.size() * 3);
+    for (const auto& face : mesh->triangles)
+      for (auto id : face) {
+        const auto& vertex = mesh->vertices[id];
+        geometry_msgs::msg::Point point;
+        point.x = vertex.position.x();
+        point.y = vertex.position.y();
+        point.z = vertex.position.z();
+        marker.points.push_back(point);
+        std_msgs::msg::ColorRGBA color;
+        color.r = vertex.r / 255.0f;
+        color.g = vertex.g / 255.0f;
+        color.b = vertex.b / 255.0f;
+        color.a = 1;
+        marker.colors.push_back(color);
+      }
+    std::lock_guard<std::mutex> lock(map_mutex_);
+    if (snapshot.generation != generation_.load() || stopping_) return;
+    mesh_pub_->publish(marker);
+    if (snapshot.revision == mesh_revision_) mesh_publish_dirty_ = false;
   }
 
   void PublishMap() {
@@ -1086,6 +1216,14 @@ class StereoReconstructionNode final : public rclcpp::Node {
   std::optional<int64_t> last_image_stamp_, last_pose_stamp_;
   std::atomic<bool> stopping_{false};
   bool map_dirty_ = true;
+  bool publish_mesh_ = true, mesh_dirty_ = true, mesh_publish_dirty_ = true;
+  double mesh_publish_period_ = 2.0;
+  uint64_t mesh_revision_ = 0;
+  std::shared_ptr<const SurfaceMesh> cached_mesh_;
+  rclcpp::Publisher<visualization_msgs::msg::Marker>::SharedPtr mesh_pub_;
+  rclcpp::Service<Trigger>::SharedPtr mesh_service_;
+  rclcpp::TimerBase::SharedPtr mesh_timer_;
+  rclcpp::CallbackGroup::SharedPtr mesh_group_;
   rclcpp::Time map_stamp_{0, 0, RCL_ROS_TIME};
   std::atomic<uint64_t> generation_{0}, dropped_{0}, processed_{0}, fused_{0},
       missing_pose_{0};

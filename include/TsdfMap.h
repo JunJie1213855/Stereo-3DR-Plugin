@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "Reconstruction.h"
+#include "SurfaceMesh.h"
 
 namespace stereo_recon {
 
@@ -40,6 +41,10 @@ class TsdfMap {
                  const Eigen::Isometry3d& world_from_camera);
   // Interpolate sign crossings between observed neighbouring voxel centres.
   std::vector<ColorPoint> points() const;
+  // Marching tetrahedra on consistent six-tetrahedron voxel cells. All eight
+  // corners must be observed above min_weight; never close unknown regions.
+  // Shared crossing edges are welded, normals point toward positive TSDF.
+  SurfaceMesh ExtractMesh() const;
   std::optional<TsdfSample> Sample(const Eigen::Vector3d& world) const;
   size_t size() const { return voxels_.size(); }
   void Clear() { voxels_.clear(); }

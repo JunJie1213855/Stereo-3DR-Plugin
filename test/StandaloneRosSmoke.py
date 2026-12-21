@@ -15,6 +15,8 @@ from sensor_msgs.msg import Image,PointCloud,PointCloud2,PointField,ChannelFloat
 from geometry_msgs.msg import Point32
 from nav_msgs.msg import Odometry
 from std_msgs.msg import String
+from visualization_msgs.msg import Marker
+from rclpy.qos import QoSProfile,ReliabilityPolicy,DurabilityPolicy
 from std_srvs.srv import Trigger
 root=args.output.resolve();root.mkdir(parents=True,exist_ok=True)
 label=args.type+'_'+args.mode
@@ -32,7 +34,8 @@ p['features'].update(enabled=True,message_type=args.type,mode=args.mode,
                      radius=0,strength=1.0,wait_sec=.1,required=args.required)
 p['tsdf'].update(keyframe_translation=100.,keyframe_rotation_deg=180.)
 p['output'].update(export_cloud=True,cloud_voxel_size=0.,cloud_path=str(out/'world.ply'),
-                    publish_clouds=False,map_path=str(out/'surface.ply'))
+                    publish_clouds=False,map_path=str(out/'surface.ply'),publish_mesh=True,
+                    mesh_publish_period_sec=.1,mesh_path=str(out/'mesh.ply'))
 for side in ['left','right']:
  p['camera'][side].update(model='pinhole',distortion_model='radtan',resolution=[320,160],
         intrinsics=[200.,200.,160.,80.],distortion_coeffs=[0.,0.,0.,0.])
@@ -45,11 +48,12 @@ log=(out/'node.log').open('w')
 process=subprocess.Popen(['ros2','launch','stereo_recon','stereo_recon.launch.py',
             'config_file:='+str(parameters),'rviz:=false'],stdout=log,stderr=subprocess.STDOUT,start_new_session=True)
 rclpy.init();node=rclpy.create_node('check_stereo_feature_constraints')
-depths={};disparities={};statuses=[]
+depths={};disparities={};statuses=[];meshes=[]
 def image_callback(store):
  def receive(m):store[m.header.stamp.sec]=np.frombuffer(m.data,np.float32).reshape(m.height,m.width).copy()
  return receive
-subscriptions=[node.create_subscription(Image,'/stereo/depth',image_callback(depths),qos_profile_sensor_data),
+mesh_qos=QoSProfile(depth=1,reliability=ReliabilityPolicy.RELIABLE,durability=DurabilityPolicy.TRANSIENT_LOCAL)
+subscriptions=[node.create_subscription(Marker,'/stereo/mesh',lambda m:meshes.append(m),mesh_qos),node.create_subscription(Image,'/stereo/depth',image_callback(depths),qos_profile_sensor_data),
  node.create_subscription(Image,'/stereo/disparity',image_callback(disparities),qos_profile_sensor_data),
  node.create_subscription(String,'/stereo/status',lambda m:statuses.append(m.data),10)]
 left=node.create_publisher(Image,'/cam0/image_raw',qos_profile_sensor_data)
@@ -119,6 +123,27 @@ try:
  send_frame(104,104,True,expect_depth=not args.required) # Wrong frame must not constrain depth.
  if not args.required:assert abs(float(disparities[104][80,150])-8.)<.2
  save=call('/stereo/save_raw_cloud');call('/stereo/save_map')
+ mesh_save=call('/stereo/save_mesh')
+ until(lambda:any(m.action==Marker.ADD and len(m.points)>300 for m in meshes))
+ marker=next(m for m in reversed(meshes) if m.action==Marker.ADD)
+ assert marker.header.frame_id=='map' and marker.type==Marker.TRIANGLE_LIST
+ assert len(marker.points)%3==0 and len(marker.colors)==len(marker.points)
+ late=[]
+ late_sub=node.create_subscription(Marker,'/stereo/mesh',lambda m:late.append(m),mesh_qos)
+ until(lambda:bool(late))
+ assert late[-1].action==Marker.ADD and len(late[-1].points)==len(marker.points)
+ node.destroy_subscription(late_sub)
+ lines=(out/'mesh.ply').read_text().splitlines()
+ nv=int(next(l.split()[-1] for l in lines if l.startswith('element vertex ')))
+ nf=int(next(l.split()[-1] for l in lines if l.startswith('element face ')))
+ start=lines.index('end_header')+1
+ vertices=np.array([[float(v) for v in l.split()[:3]] for l in lines[start:start+nv]])
+ faces=np.array([[int(v) for v in l.split()[1:]] for l in lines[start+nv:]],dtype=np.int64)
+ assert len(faces)==nf and nf>100 and faces.min()>=0 and faces.max()<nv
+ assert np.isfinite(vertices).all()
+ normal=np.cross(vertices[faces[:,1]]-vertices[faces[:,0]],vertices[faces[:,2]]-vertices[faces[:,0]])
+ assert (np.linalg.norm(normal,axis=1)>1e-12).all()
+
  with (out/'world.ply').open('rb') as f:
   count=0
   while True:
@@ -137,12 +162,17 @@ try:
  assert offset==count
  assert any('features_accepted=1' in s and 'corrected=1' in s for s in statuses),statuses
  call('/stereo/clear_map')
+ until(lambda:meshes and meshes[-1].action==Marker.DELETE)
+ spin(.2)
+ assert meshes[-1].action==Marker.DELETE
  send_frame(105,105)
+ until(lambda:meshes[-1].action==Marker.ADD)
  assert abs(float(disparities[105][80,150])-9.)<1e-4
  report={'success':True,'type':args.type,'mode':args.mode,'guided_disparity':float(disparities[101][80,150]),
          'guided_depth':float(depths[101][80,150]),'required':args.required,'missing_stale_wrong_frame_policy_verified':True,
          'imu_pose_and_nontrivial_camera_extrinsic_verified':True,'saved_points':count,
-         'clear_and_new_constraints':True,'save_message':save}
+         'clear_and_new_constraints':True,'mesh_triangles':nf,'mesh_vertices':nv,
+         'mesh_marker_late_join_and_clear_verified':True,'mesh_save_message':mesh_save,'save_message':save}
  (out/'results.json').write_text(json.dumps(report,indent=2));print(json.dumps(report,indent=2))
 finally:
  node.destroy_node();rclpy.shutdown()

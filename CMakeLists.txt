@@ -8,6 +8,7 @@ endif()
 find_package(ament_cmake REQUIRED)
 find_package(rclcpp REQUIRED)
 find_package(std_msgs REQUIRED)
+find_package(visualization_msgs REQUIRED)
 find_package(sensor_msgs REQUIRED)
 find_package(nav_msgs REQUIRED)
 find_package(geometry_msgs REQUIRED)
@@ -25,6 +26,7 @@ add_library(stereo_recon_lib SHARED
   src/StereoMatch.cc
   src/RawCloudWriter.cc
   src/Reconstruction.cc
+  src/SurfaceMesh.cc
   src/TsdfMap.cc
 )
 ament_target_dependencies(stereo_recon_lib PUBLIC sensor_msgs)
@@ -39,7 +41,7 @@ target_link_libraries(stereo_recon_lib PUBLIC Eigen3::Eigen ${OpenCV_LIBS}
 
 add_executable(stereo_reconstruction_node src/StereoReconstructionNode.cc)
 ament_target_dependencies(stereo_reconstruction_node
-  rclcpp std_msgs sensor_msgs nav_msgs geometry_msgs std_srvs
+  rclcpp std_msgs visualization_msgs sensor_msgs nav_msgs geometry_msgs std_srvs
   tf2_ros cv_bridge message_filters)
 target_link_libraries(stereo_reconstruction_node stereo_recon_lib Threads::Threads)
 include(cmake/TensorRTBackend.cmake)

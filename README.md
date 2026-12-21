@@ -1,6 +1,6 @@
 # stereo_recon
 
-stereo_recon 是一个独立的 ROS 2 双目稠密重建模块。它接收同步的左右相机图像、对应采集时刻的前端 VIO 位姿，以及可选的特征点深度或三维观测；内部完成针孔/鱼眼图像校正、双目匹配（SGBM、IGEV-Stereo 或 S2M2）、特征约束下的局部视差修正、深度反投影和世界坐标系 TSDF 融合；输出视差图、深度图、当前帧点云、融合表面点云及彩色三角网格，并支持将多帧世界点云保存为文件。话题、标定、外参、后端及融合参数均通过独立 YAML 配置。模块使用外部位姿，不执行 VIO 状态估计或 BA。
+stereo_recon 是一个独立的 ROS 2 双目稠密重建模块。它接收同步的左右相机图像、对应采集时刻的前端 VIO 位姿，以及可选的特征点深度或三维观测；内部完成针孔/鱼眼图像校正、双目匹配（SGBM、IGEV-Stereo 或 S2M2）、特征约束下的局部视差修正、深度反投影和世界坐标系 TSDF 融合；输出视差图、深度图、当前帧点云、融合表面点云及可贴原图纹理的三角网格，并支持将多帧世界点云保存为文件。话题、标定、外参、后端及融合参数均通过独立 YAML 配置。模块使用外部位姿，不执行 VIO 状态估计或 BA。
 
 示例 demo，采用 AirSLAM + 本项目的运行可视化：
 
@@ -31,7 +31,7 @@ ros2 launch stereo_recon stereo_recon.launch.py \
 
 配置中的标定是 EuRoC 示例；其他相机必须替换内参、畸变和外参。
 默认不发布点云，output.publish_clouds: true 可开启。
-rviz 启动参数仅控制窗口；查看地图还需在 YAML 中开启点云发布。
+rviz 启动参数仅控制窗口；网格由 output.publish_mesh 控制，点云由 output.publish_clouds 控制。
 
 ## YAML 模块
 
@@ -45,7 +45,8 @@ rviz 启动参数仅控制窗口；查看地图还需在 YAML 中开启点云发
 | features | enabled、消息类型、坐标模式、通道名称、时间容差和视差修正参数 |
 | depth | min、max，单位米 |
 | tsdf | voxel_size、truncation_distance、max/min_weight、max_voxels、integration_stride、关键帧位移/转角 |
-| output | publish_images、publish_clouds、pixel_stride、地图发布周期、保存路径、点云导出与体素尺寸 |
+| output | publish_images、publish_clouds、publish_mesh、pixel_stride、地图发布周期、保存路径、点云导出与体素尺寸 |
+| texture | enabled、max_keyframes、可见性容差、publish_period_sec、directory、keep_live_snapshots |
 
 ROS 参数名按层级展开，例如 input.feature_topic、stereo.s2m2.engine_path。
 图像尺寸不得隐式缩放，模型输入不足以容纳图像时会报错。
@@ -236,3 +237,20 @@ output.mesh_path 指定带面片的 PLY 路径，调用 /stereo/save_mesh 保存
 /stereo/save_map 仍保存表面点云，不会因开启网格而改变含义。
 独立 YAML 中配置即可；联合 launch 另提供 publish_mesh 和 save_mesh_path 覆盖。
 详细步骤见 [TsdfMesh.md](docs/TsdfMesh.md)。
+
+## 原图纹理与独立 Open3D 查看器
+
+texture.enabled 默认 true，保留参与融合的校正图像和相机位姿，
+以深度可见性与视角选择为网格面生成 UV，导出 OBJ + MTL + 原分辨率 PNG。
+图像不会被体素颜色平均；未观测或不可靠的面保留普通灰色材质。
+
+重建 launch 增加 viewer:=true 可同时启动 Open3D 窗口，不需要 RViz；
+也可单独执行 ros2 launch stereo_recon textured_viewer.launch.py。
+显示节点订阅 /stereo/textured_mesh 的场景文件通知，需与重建共享文件系统。
+鼠标操作观察模型，R 适配视角，实时更新保留相机视角。
+左上角方向小窗展示观察视角的 XYZ 轴和 R/P/Y 角度；主场景显示固定在世界原点的坐标轴。
+默认世界轴长 0.5 米，独立启动查看器可通过 world_axis_size 调整。
+
+/stereo/save_textured_mesh 保存完整可移动场景目录；
+/stereo/save_mesh 仍保存普通 PLY。配置、安装及限制见
+[TexturedMesh.md](docs/TexturedMesh.md)。

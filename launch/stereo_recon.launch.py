@@ -13,6 +13,9 @@ def launch_nodes(context):
         settings = yaml.safe_load(stream)["stereo_reconstruction"]["ros__parameters"]
     nodes = [Node(package="stereo_recon", executable="stereo_reconstruction_node",
                   name="stereo_reconstruction", output="screen", parameters=[str(config)])]
+    # if LaunchConfiguration("viewer").perform(context).lower() == "true":
+    #     nodes.append(Node(package="stereo_recon", executable="TexturedMeshViewer.py",
+    #                       name="stereo_textured_mesh_viewer", output="screen"))
     if LaunchConfiguration("rviz").perform(context).lower() == "true":
         from ament_index_python.packages import get_package_share_directory
         nodes.append(Node(package="rviz2", executable="rviz2", output="screen",
@@ -27,5 +30,6 @@ def generate_launch_description():
         DeclareLaunchArgument("config_file", default_value=PathJoinSubstitution(
             [FindPackageShare("stereo_recon"), "config", "stereo_recon.yaml"])),
         DeclareLaunchArgument("rviz", default_value="false"),
+        # DeclareLaunchArgument("viewer", default_value="false"),
         OpaqueFunction(function=launch_nodes),
     ])

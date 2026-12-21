@@ -8,7 +8,9 @@
 #include <cstdint>
 #include <deque>
 #include <exception>
+#include <filesystem>
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -27,6 +29,7 @@
 #include "Reconstruction.h"
 #include "StereoMatch.h"
 #include "SurfaceMesh.h"
+#include "TexturedMesh.h"
 #include "TsdfMap.h"
 #include "cv_bridge/cv_bridge.h"
 #include "geometry_msgs/msg/pose_stamped.hpp"
@@ -305,6 +308,31 @@ class StereoReconstructionNode final : public rclcpp::Node {
       throw std::invalid_argument(
           "output.mesh_publish_period_sec must be positive");
     declare_parameter<std::string>("output.mesh_path", "/tmp/stereo_mesh.ply");
+    texture_enabled_ = declare_parameter<bool>("texture.enabled", true);
+    texture_max_frames_ = DeclarePositiveInt("texture.max_keyframes", 64);
+    texture_keep_snapshots_ =
+        DeclarePositiveInt("texture.keep_live_snapshots", 4);
+    texture_period_ =
+        declare_parameter<double>("texture.publish_period_sec", 5.0);
+    if (!std::isfinite(texture_period_) || texture_period_ <= 0)
+      throw std::invalid_argument(
+          "texture.publish_period_sec must be positive");
+    texture_parameters_.min_view_cosine =
+        declare_parameter<double>("texture.min_view_cosine", 0.3);
+    texture_parameters_.depth_tolerance =
+        declare_parameter<double>("texture.depth_tolerance", 0.05);
+    texture_parameters_.relative_depth_tolerance =
+        declare_parameter<double>("texture.relative_depth_tolerance", 0.01);
+    texture_parameters_.image_border =
+        declare_parameter<int>("texture.image_border", 2);
+    TextureMesh({}, {},
+                texture_parameters_);  // Validate even before the first frame.
+    texture_directory_ = declare_parameter<std::string>("texture.directory",
+                                                        "/tmp/stereo_textured");
+    if (texture_directory_.empty())
+      throw std::invalid_argument("texture.directory is empty");
+    texture_session_ = std::to_string(
+        std::chrono::steady_clock::now().time_since_epoch().count());
     publish_images_ = declare_parameter<bool>("output.publish_images", true);
     ready_topic_ = declare_parameter<std::string>("input.ready_topic", "");
     input_ready_ = ready_topic_.empty();
@@ -547,6 +575,8 @@ class StereoReconstructionNode final : public rclcpp::Node {
         "stereo/points_world", image_qos);
     map_pub_ = create_publisher<sensor_msgs::msg::PointCloud2>(
         "stereo/map", rclcpp::QoS(1).reliable().transient_local());
+    texture_pub_ = create_publisher<std_msgs::msg::String>(
+        "stereo/textured_mesh", rclcpp::QoS(1).reliable().transient_local());
     mesh_pub_ = create_publisher<visualization_msgs::msg::Marker>(
         "stereo/mesh", rclcpp::QoS(1).reliable().transient_local());
     static_tf_ = std::make_unique<tf2_ros::StaticTransformBroadcaster>(this);
@@ -666,6 +696,44 @@ class StereoReconstructionNode final : public rclcpp::Node {
           }
         },
         rmw_qos_profile_services_default, service_group_);
+    texture_service_ = create_service<Trigger>(
+        "stereo/save_textured_mesh",
+        [this](const std::shared_ptr<Trigger::Request>,
+               std::shared_ptr<Trigger::Response> response) {
+          try {
+            if (!texture_enabled_)
+              throw std::runtime_error(
+                  "Enable texture.enabled before reconstruction");
+            const auto snapshot = GetMeshSnapshot();
+            if (snapshot.mesh->triangles.empty())
+              throw std::runtime_error("TSDF mesh is empty");
+            if (snapshot.texture_frames.empty())
+              throw std::runtime_error("No retained texture keyframes");
+            const auto textured = TextureMesh(
+                *snapshot.mesh, snapshot.texture_frames, texture_parameters_);
+            const auto directory =
+                std::filesystem::path(texture_directory_) / texture_session_ /
+                ("export_" +
+                 std::to_string(texture_export_counter_.fetch_add(1)));
+            const auto manifest =
+                SaveTexturedMesh(directory.string(), textured);
+            response->success = true;
+            response->message = "Saved " +
+                                std::to_string(textured.textured_faces) + "/" +
+                                std::to_string(textured.faces.size()) +
+                                " textured triangles; " + manifest;
+          } catch (const std::exception& error) {
+            response->success = false;
+            response->message = error.what();
+          }
+        },
+        rmw_qos_profile_services_default, service_group_);
+    texture_group_ =
+        create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
+    texture_timer_ = create_wall_timer(
+        std::chrono::duration<double>(texture_period_),
+        std::bind(&StereoReconstructionNode::PublishTexturedMesh, this),
+        texture_group_);
     mesh_group_ =
         create_callback_group(rclcpp::CallbackGroupType::MutuallyExclusive);
     mesh_timer_ = create_wall_timer(
@@ -756,6 +824,10 @@ class StereoReconstructionNode final : public rclcpp::Node {
       mesh_dirty_ = mesh_publish_dirty_ = true;
       ++mesh_revision_;
       cached_mesh_.reset();
+      texture_frames_.clear();
+      last_texture_revision_ = std::numeric_limits<uint64_t>::max();
+      std_msgs::msg::String clear_texture;
+      texture_pub_->publish(clear_texture);
       visualization_msgs::msg::Marker clear;
       clear.header.frame_id = fixed_frame_;
       clear.ns = "tsdf_surface";
@@ -1057,6 +1129,21 @@ class StereoReconstructionNode final : public rclcpp::Node {
         fusion_ms = std::chrono::duration<double, std::milli>(
                         std::chrono::steady_clock::now() - fusion_start)
                         .count();
+        if (texture_enabled_) {
+          auto frame = std::make_shared<TextureFrame>();
+          frame->id = texture_frame_id_++;
+          frame->stamp_ns = rclcpp::Time(job.left->header.stamp).nanoseconds();
+          frame->color = left.clone();
+          frame->depth = geometry.depth.clone();
+          const auto& projection = rectifier_->left_projection();
+          frame->intrinsics =
+              cv::Matx33d(projection(0, 0), 0, projection(0, 2), 0,
+                          projection(1, 1), projection(1, 2), 0, 0, 1);
+          frame->world_from_camera = t_world_camera;
+          texture_frames_.push_back(std::move(frame));
+          while (texture_frames_.size() > texture_max_frames_)
+            texture_frames_.pop_front();
+        }
         keyframes_->Accept(*pose);
         map_stamp_ = rclcpp::Time(job.left->header.stamp);
         map_dirty_ = true;
@@ -1093,6 +1180,7 @@ class StereoReconstructionNode final : public rclcpp::Node {
     std::shared_ptr<const SurfaceMesh> mesh;
     std_msgs::msg::Header header;
     uint64_t generation, revision;
+    std::vector<std::shared_ptr<const TextureFrame>> texture_frames;
   };
 
   MeshSnapshot GetMeshSnapshot() {
@@ -1104,6 +1192,8 @@ class StereoReconstructionNode final : public rclcpp::Node {
       result.header.stamp = map_stamp_;
       result.generation = generation_.load();
       result.revision = mesh_revision_;
+      result.texture_frames.assign(texture_frames_.begin(),
+                                   texture_frames_.end());
       if (cached_mesh_ && !mesh_dirty_) {
         result.mesh = cached_mesh_;
         return result;
@@ -1122,6 +1212,47 @@ class StereoReconstructionNode final : public rclcpp::Node {
       }
     }
     return result;
+  }
+
+  void PublishTexturedMesh() {
+    if (!texture_enabled_ || texture_pub_->get_subscription_count() == 0)
+      return;
+    {
+      std::lock_guard<std::mutex> lock(map_mutex_);
+      if (last_texture_revision_ == mesh_revision_) return;
+    }
+    try {
+      const auto snapshot = GetMeshSnapshot();
+      if (snapshot.mesh->triangles.empty() || snapshot.texture_frames.empty())
+        return;
+      const auto textured = TextureMesh(*snapshot.mesh, snapshot.texture_frames,
+                                        texture_parameters_);
+      const auto directory =
+          std::filesystem::path(texture_directory_) / texture_session_ /
+          ("live_" + std::to_string(texture_live_counter_++));
+      const auto manifest = SaveTexturedMesh(directory.string(), textured);
+      {
+        std::lock_guard<std::mutex> lock(map_mutex_);
+        if (snapshot.generation == generation_ && !stopping_) {
+          std_msgs::msg::String message;
+          message.data = manifest;
+          texture_pub_->publish(message);
+          last_texture_revision_ = snapshot.revision;
+          RCLCPP_INFO(get_logger(),
+                      "Textured mesh: %zu/%zu faces, %zu retained views, %s",
+                      textured.textured_faces, textured.faces.size(),
+                      snapshot.texture_frames.size(), manifest.c_str());
+        }
+      }
+      live_texture_directories_.push_back(directory);
+      while (live_texture_directories_.size() > texture_keep_snapshots_) {
+        std::error_code error;
+        std::filesystem::remove_all(live_texture_directories_.front(), error);
+        live_texture_directories_.pop_front();
+      }
+    } catch (const std::exception& error) {
+      RCLCPP_WARN(get_logger(), "Texture update failed: %s", error.what());
+    }
   }
 
   void PublishMesh() {
@@ -1215,6 +1346,20 @@ class StereoReconstructionNode final : public rclcpp::Node {
   std::deque<Job> jobs_;
   std::optional<int64_t> last_image_stamp_, last_pose_stamp_;
   std::atomic<bool> stopping_{false};
+  bool texture_enabled_ = true;
+  TextureParameters texture_parameters_;
+  size_t texture_max_frames_ = 64, texture_keep_snapshots_ = 4;
+  double texture_period_ = 5.0;
+  std::string texture_directory_, texture_session_;
+  uint64_t texture_frame_id_ = 0, texture_live_counter_ = 0;
+  uint64_t last_texture_revision_ = std::numeric_limits<uint64_t>::max();
+  std::atomic<uint64_t> texture_export_counter_{0};
+  std::deque<std::shared_ptr<const TextureFrame>> texture_frames_;
+  std::deque<std::filesystem::path> live_texture_directories_;
+  rclcpp::Publisher<std_msgs::msg::String>::SharedPtr texture_pub_;
+  rclcpp::Service<Trigger>::SharedPtr texture_service_;
+  rclcpp::CallbackGroup::SharedPtr texture_group_;
+  rclcpp::TimerBase::SharedPtr texture_timer_;
   bool map_dirty_ = true;
   bool publish_mesh_ = true, mesh_dirty_ = true, mesh_publish_dirty_ = true;
   double mesh_publish_period_ = 2.0;

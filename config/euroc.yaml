@@ -171,3 +171,13 @@ stereo_reconstruction:
       publish_mesh: true
       mesh_publish_period_sec: 2.0
       mesh_path: /tmp/stereo_mesh.ply
+    texture:
+      enabled: true
+      max_keyframes: 64
+      min_view_cosine: 0.3
+      depth_tolerance: 0.05
+      relative_depth_tolerance: 0.01
+      image_border: 2
+      publish_period_sec: 5.0
+      directory: /tmp/stereo_textured
+      keep_live_snapshots: 4

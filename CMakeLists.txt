@@ -26,7 +26,6 @@ add_library(stereo_recon_lib SHARED
   src/StereoMatch.cc
   src/RawCloudWriter.cc
   src/Reconstruction.cc
-  src/TexturedMesh.cc
   src/SurfaceMesh.cc
   src/TsdfMap.cc
 )
@@ -57,7 +56,6 @@ install(TARGETS stereo_recon_lib stereo_reconstruction_node
 install(DIRECTORY include/ DESTINATION include)
 install(DIRECTORY launch config rviz scripts docs DESTINATION share/${PROJECT_NAME}
   PATTERN "__pycache__" EXCLUDE)
-install(PROGRAMS scripts/TexturedMeshViewer.py DESTINATION lib/${PROJECT_NAME})
 install(FILES README.md LICENSE.txt DESTINATION share/${PROJECT_NAME})
 
 if(BUILD_TESTING)
@@ -66,7 +64,6 @@ if(BUILD_TESTING)
     ament_add_gtest(test_${test_name} test/${test_file})
     target_link_libraries(test_${test_name} stereo_recon_lib)
   endfunction()
-  add_stereo_test(textured_mesh TexturedMeshTest.cc)
   add_stereo_test(feature_guidance FeatureGuidanceTest.cc)
   add_stereo_test(raw_cloud_writer RawCloudWriterTest.cc)
   add_stereo_test(stereo_reconstruction StereoReconstructionTest.cc)

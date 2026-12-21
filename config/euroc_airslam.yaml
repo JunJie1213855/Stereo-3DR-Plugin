@@ -188,13 +188,3 @@ stereo_reconstruction:
       truncation_distance: 0.01
       voxel_size: 0.01
     use_sim_time: true
-    texture:
-      enabled: true
-      max_keyframes: 64
-      min_view_cosine: 0.3
-      depth_tolerance: 0.05
-      relative_depth_tolerance: 0.01
-      image_border: 2
-      publish_period_sec: 5.0
-      directory: /tmp/stereo_textured
-      keep_live_snapshots: 4

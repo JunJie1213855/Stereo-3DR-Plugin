@@ -7,7 +7,6 @@
 - FeatureInput.h/.cc：PointCloud/PointCloud2 特征读取，显式通道协议与消息布局验证。
 - FeatureGuidance.h/.cc：可信稀疏视差锚点的局部边缘保持修正。
 - Reconstruction.h/.cc：针孔/鱼眼校正、反投影、位姿缓存、通用几何工具。
-- TexturedMesh.h/.cc：关键帧可见性、逐面视图选择、UV 和 OBJ/MTL/PNG 导出。
 - SurfaceMesh.h/.cc：彩色索引三角网格与带 face 的 PLY 导出。
 - TsdfMap.h/.cc：外部位姿给定的 TSDF 融合与表面提取。
 - RawCloudWriter.h/.cc：独立逐帧世界点导出、可选全局体素滤波。
@@ -24,4 +23,3 @@ launch/stereo_recon.launch.py 仅读取本包的 config_file，不读取 VIO 内
 
 TsdfMap::ExtractMesh 提取零等值面，节点以 TSDF 快照生成 Marker TRIANGLE_LIST。
 
-scripts/TexturedMeshViewer.py 为独立 Open3D ROS 显示节点；live 通知为 scene.json 绝对路径。

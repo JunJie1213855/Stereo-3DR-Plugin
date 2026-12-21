@@ -185,6 +185,6 @@ stereo_reconstruction:
       max_voxels: 50000000
       max_weight: 100.0
       min_weight: 1.0
-      truncation_distance: 0.15
+      truncation_distance: 0.01
       voxel_size: 0.01
     use_sim_time: true
